@@ -4,9 +4,20 @@ import tempfile
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from config import settings
+
+
+class FFProbeStream(TypedDict, total=False):
+    codec_type: str
+    color_space: str
+    width: int
+    height: int
+
+
+class FFProbeInfo(TypedDict):
+    streams: list[FFProbeStream]
 
 
 @dataclass
@@ -25,7 +36,7 @@ class MediaSourceInfo:
     @cached_property
     def optimized_path(self) -> Path:
         """The final optimized path for the media file."""
-        return (settings.output_dir / self.source_folder_stub).with_name(f"{self.source.stem} - 1080p.mp4").resolve()
+        return (settings.output_dir / self.source_folder_stub / f"{self.source.stem} - 1080p.mp4").resolve()
 
     @cached_property
     def optimized_pending_path(self) -> Path:
@@ -60,18 +71,19 @@ class MediaSourceInfo:
         ]
 
     @cached_property
-    def ffprobe_info(self) -> dict[str, Any]:
+    def ffprobe_info(self) -> FFProbeInfo:
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(self.source)],
             check=True,
             capture_output=True,
             text=True,
         )
-        return json.loads(result.stdout)
+        info: FFProbeInfo = json.loads(result.stdout)
+        return info
 
     @cached_property
     def is_hdr(self) -> bool:
-        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream["codec_type"] == "video"]
+        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream.get("codec_type") == "video"]
         if not video_streams:
             return False
         color_space = video_streams[0].get("color_space")
@@ -79,7 +91,7 @@ class MediaSourceInfo:
 
     @cached_property
     def is_4k_or_higher(self) -> bool:
-        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream["codec_type"] == "video"]
+        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream.get("codec_type") == "video"]
         if not video_streams:
             return False
         width = video_streams[0].get("width")

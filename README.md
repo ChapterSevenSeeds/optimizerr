@@ -13,6 +13,16 @@ Converts 4K media to low-bitrate, universally compatible 1080p MP4 files for Ple
 | `max_jobs` | No | | If set, exit after processing this many media files. |
 | `notification_urls` | No | | Comma-separated Apprise notification URLs, e.g. `mailtos://user:password@example.com?to=you@example.com`. |
 
+## Tests
+
+The end-to-end tests require `ffmpeg`, `ffprobe`, and `rsync`.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+```
+
 ## TODOs
 
 - [ ] HTTP stats support

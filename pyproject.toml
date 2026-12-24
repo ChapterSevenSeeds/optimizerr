@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.pyright]
+typeCheckingMode = "standard"
+include = ["src", "tests"]
