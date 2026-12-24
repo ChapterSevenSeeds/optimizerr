@@ -62,7 +62,7 @@ def log_orphaned_output_files(expected_files: set[Path]) -> None:
 
 def ensure_local_copy(media_file: MediaSourceInfo) -> bool:
     """Ensure a finished local copy of the source exists."""
-    if media_file.local_copy_finished_path.exists():
+    if media_file.local_copy_finished_path.exists() and media_file.local_copy_finished_path.stat().st_mtime == media_file.source.stat().st_mtime:
         log.info(f"Reusing finished local copy {media_file.local_copy_finished_path}")
         return True
 
@@ -75,7 +75,8 @@ def ensure_local_copy(media_file: MediaSourceInfo) -> bool:
         subprocess.run(
             [
                 "rsync",
-                "-a",
+                "-a", # So that the mtime is preserved for the check above
+                "-c",
                 "--partial",
                 f"--bwlimit={settings.rsync_bwlimit_kbps}",
                 str(media_file.source),
@@ -183,6 +184,7 @@ def publish_optimized_file(media_file: MediaSourceInfo) -> bool:
                 [
                     "rsync",
                     "--inplace", # SMB behaves weird with partial file writes
+                    "-c",
                     f"--bwlimit={settings.rsync_bwlimit_kbps}",
                     str(media_file.transcode_finished_path),
                     str(media_file.optimized_pending_path),
