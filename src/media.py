@@ -41,6 +41,10 @@ class MediaSourceInfo:
         return (Path(tempfile.gettempdir()) / self.library_name / self.optimized_path_relative).resolve()
 
     @cached_property
+    def transcode_finished_path(self) -> Path:
+        return self.transcode_temp_path.with_suffix(".transcoded")
+
+    @cached_property
     def ffprobe_info(self) -> dict[str, Any]:
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(self.source)],
