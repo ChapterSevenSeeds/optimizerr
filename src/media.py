@@ -4,9 +4,20 @@ import tempfile
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from config import settings
+
+
+class FFProbeStream(TypedDict, total=False):
+    codec_type: str
+    color_space: str
+    width: int
+    height: int
+
+
+class FFProbeInfo(TypedDict):
+    streams: list[FFProbeStream]
 
 
 @dataclass
@@ -19,44 +30,60 @@ class MediaSourceInfo:
         return self.library.name
 
     @cached_property
-    def optimized_path_relative(self) -> Path:
-        return self.source.relative_to(self.library).with_name(f"{self.source.stem} - 1080p.mp4")
+    def source_folder_stub(self) -> Path:
+        return (self.library_name / self.source.relative_to(self.library)).parent
 
     @cached_property
     def optimized_path(self) -> Path:
-        return (settings.output_dir / self.library_name / self.optimized_path_relative).resolve()
+        """The final optimized path for the media file."""
+        return (settings.output_dir / self.source_folder_stub / f"{self.source.stem} - 1080p.mp4").resolve()
 
     @cached_property
     def optimized_pending_path(self) -> Path:
+        """The pending optimized path for the media file."""
         return self.optimized_path.with_suffix(".pending")
 
     @cached_property
-    def local_copy_path(self) -> Path:
-        # Copy the source locally first so ffmpeg is not bound by SMB read speed.
-        relative = self.source.relative_to(self.library)
-        return (Path(tempfile.gettempdir()) / "source-copies" / self.library_name / relative).resolve()
+    def local_copy_temp_path(self) -> Path:
+        """The path of the local copy of the source"""
+        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / f"{self.source.name}.temp").resolve()
+
+    @cached_property
+    def local_copy_finished_path(self) -> Path:
+        return self.local_copy_temp_path.with_suffix(".finished")
 
     @cached_property
     def transcode_temp_path(self) -> Path:
-        return (Path(tempfile.gettempdir()) / self.library_name / self.optimized_path_relative).resolve()
+        return self.local_copy_temp_path.with_suffix(".transcoding")
 
     @cached_property
     def transcode_finished_path(self) -> Path:
         return self.transcode_temp_path.with_suffix(".transcoded")
 
     @cached_property
-    def ffprobe_info(self) -> dict[str, Any]:
+    def all_temp_paths(self) -> list[Path]:
+        return [
+            self.local_copy_temp_path,
+            self.local_copy_finished_path,
+            self.transcode_temp_path,
+            self.transcode_finished_path,
+            self.optimized_pending_path
+        ]
+
+    @cached_property
+    def ffprobe_info(self) -> FFProbeInfo:
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(self.source)],
             check=True,
             capture_output=True,
             text=True,
         )
-        return json.loads(result.stdout)
+        info: FFProbeInfo = json.loads(result.stdout)
+        return info
 
     @cached_property
     def is_hdr(self) -> bool:
-        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream["codec_type"] == "video"]
+        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream.get("codec_type") == "video"]
         if not video_streams:
             return False
         color_space = video_streams[0].get("color_space")
@@ -64,7 +91,7 @@ class MediaSourceInfo:
 
     @cached_property
     def is_4k_or_higher(self) -> bool:
-        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream["codec_type"] == "video"]
+        video_streams = [stream for stream in self.ffprobe_info["streams"] if stream.get("codec_type") == "video"]
         if not video_streams:
             return False
         width = video_streams[0].get("width")
