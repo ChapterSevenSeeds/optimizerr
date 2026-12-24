@@ -62,7 +62,7 @@ def log_orphaned_output_files(expected_files: set[Path]) -> None:
 
 def ensure_local_copy(media_file: MediaSourceInfo) -> bool:
     """Ensure a finished local copy of the source exists."""
-    if media_file.local_copy_finished_path.exists() and media_file.local_copy_finished_path.stat().st_mtime == media_file.source.stat().st_mtime:
+    if media_file.local_copy_finished_path.exists():
         log.info(f"Reusing finished local copy {media_file.local_copy_finished_path}")
         return True
 
