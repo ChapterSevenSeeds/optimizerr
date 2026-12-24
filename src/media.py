@@ -35,19 +35,29 @@ class MediaSourceInfo:
     @cached_property
     def local_copy_temp_path(self) -> Path:
         """The path of the local copy of the source"""
-        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / self.source.name).with_name(f"{self.source.name} - TEMP").with_suffix(self.source.suffix).resolve()
+        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / f"{self.source.name}.temp").resolve()
 
     @cached_property
     def local_copy_finished_path(self) -> Path:
-        return self.local_copy_temp_path.with_name(f"{self.source.name} - FINISHED")
+        return self.local_copy_temp_path.with_suffix(".finished")
 
     @cached_property
     def transcode_temp_path(self) -> Path:
-        return self.local_copy_temp_path.with_name(f"{self.source.name} - TRANSCODING")
+        return self.local_copy_temp_path.with_suffix(".transcoding")
 
     @cached_property
     def transcode_finished_path(self) -> Path:
-        return self.transcode_temp_path.with_name(f"{self.source.name} - TRANSCODED")
+        return self.transcode_temp_path.with_suffix(".transcoded")
+
+    @cached_property
+    def all_temp_paths(self) -> list[Path]:
+        return [
+            self.local_copy_temp_path,
+            self.local_copy_finished_path,
+            self.transcode_temp_path,
+            self.transcode_finished_path,
+            self.optimized_pending_path
+        ]
 
     @cached_property
     def ffprobe_info(self) -> dict[str, Any]:

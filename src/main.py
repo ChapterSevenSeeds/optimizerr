@@ -60,85 +60,129 @@ def log_orphaned_output_files(expected_files: set[Path]) -> None:
             log.warning(f"Orphaned file in output directory: {path}")
 
 
-def optimize_media_file(media_file: MediaSourceInfo) -> bool:
-    if not media_file.is_4k_or_higher:
-        log.info(f"Skipping non-4K file: {media_file.source}")
-        return False
-    
-    media_file.local_copy_path.parent.mkdir(parents=True, exist_ok=True)
-    media_file.transcode_temp_path.parent.mkdir(parents=True, exist_ok=True)
+def ensure_local_copy(media_file: MediaSourceInfo) -> bool:
+    """Ensure a finished local copy of the source exists."""
+    if media_file.local_copy_finished_path.exists():
+        log.info(f"Reusing finished local copy {media_file.local_copy_finished_path}")
+        return True
+
+    if media_file.local_copy_temp_path.exists():
+        log.info(f"Resuming local copy at {media_file.local_copy_temp_path}")
+    else:
+        log.info(f"Copying {media_file.source} to local path {media_file.local_copy_temp_path}")
 
     try:
-        if not media_file.transcode_finished_path.exists():
-            try:
-                video_filter = HDR_FILTER if media_file.is_hdr else SDR_FILTER
-            except (subprocess.CalledProcessError, FileNotFoundError) as e:
-                log.error(f"Failed to probe HDR status for {media_file.source}: {e}")
-                return False
+        subprocess.run(
+            [
+                "rsync",
+                "-a",
+                "--partial",
+                f"--bwlimit={settings.rsync_bwlimit_kbps}",
+                str(media_file.source),
+                str(media_file.local_copy_temp_path),
+            ],
+            check=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        log.error(f"Failed to copy {media_file.source} to {media_file.local_copy_temp_path}: {e}")
+        return False
 
-            try:
-                log.info(f"Copying {media_file.source} to local path {media_file.local_copy_path}")
-                subprocess.run(
-                    [
-                        "rsync",
-                        "-a",
-                        "--partial",
-                        f"--bwlimit={settings.rsync_bwlimit_kbps}",
-                        str(media_file.source),
-                        str(media_file.local_copy_path),
-                    ],
-                    check=True,
-                )
-            except (subprocess.CalledProcessError, FileNotFoundError) as e:
-                log.error(f"Failed to copy {media_file.source} to {media_file.local_copy_path}: {e}")
-                return False
+    try:
+        media_file.local_copy_temp_path.rename(media_file.local_copy_finished_path)
+        log.info(f"Renamed {media_file.local_copy_temp_path} to {media_file.local_copy_finished_path}")
+    except OSError as e:
+        log.error(
+            f"Failed to rename {media_file.local_copy_temp_path} to {media_file.local_copy_finished_path}: {e}"
+        )
+        return False
 
-            try:
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-y",
-                        "-i",
-                        str(media_file.local_copy_path),
-                        "-c:v",
-                        "libx264",
-                        "-preset",
-                        "slow",
-                        "-c:a",
-                        "aac",
-                        "-ac",
-                        "2",
-                        "-vf",
-                        video_filter,
-                        "-b:v",
-                        "2M",
-                        str(media_file.transcode_temp_path),
-                    ],
-                    check=True,
-                )
-                log.info(f"Finished optimizing {media_file.local_copy_path} to {media_file.transcode_temp_path}")
-            except (subprocess.CalledProcessError, FileNotFoundError) as e:
-                log.error(f"Failed to optimize {media_file.source}: {e}")
-                return False
+    return True
 
-            try:
-                media_file.transcode_temp_path.rename(media_file.transcode_finished_path)
-                log.info(f"Renamed {media_file.transcode_temp_path} to {media_file.transcode_finished_path}")
-            except OSError as e:
-                log.error(f"Failed to rename {media_file.transcode_temp_path} to {media_file.transcode_finished_path}: {e}")
-                return False
+
+def transcode_media_file(media_file: MediaSourceInfo) -> bool:
+    """Transcode the finished local copy and mark it as finished."""
+    try:
+        video_filter = HDR_FILTER if media_file.is_hdr else SDR_FILTER
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        log.error(f"Failed to probe HDR status for {media_file.source}: {e}")
+        return False
+
+    if media_file.transcode_temp_path.exists():
+        log.info(f"Discarding incomplete transcode {media_file.transcode_temp_path}")
+
+    try:
+        log.info(f"Transcoding {media_file.local_copy_finished_path} to {media_file.transcode_temp_path}")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(media_file.local_copy_finished_path),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "slow",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-vf",
+                video_filter,
+                "-b:v",
+                "2M",
+                "-f",
+                "mp4",
+                str(media_file.transcode_temp_path),
+            ],
+            check=True,
+        )
+        log.info(f"Finished optimizing {media_file.local_copy_finished_path} to {media_file.transcode_temp_path}")
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        log.error(f"Failed to optimize {media_file.source}: {e}")
+        return False
+
+    try:
+        media_file.transcode_temp_path.rename(media_file.transcode_finished_path)
+        log.info(f"Renamed {media_file.transcode_temp_path} to {media_file.transcode_finished_path}")
+    except OSError as e:
+        log.error(f"Failed to rename {media_file.transcode_temp_path} to {media_file.transcode_finished_path}: {e}")
+        return False
+
+    return True
+
+
+def ensure_transcode(media_file: MediaSourceInfo) -> bool:
+    """Ensure a finished transcode exists, reusing any completed intermediate files."""
+    if media_file.transcode_finished_path.exists():
+        log.info(f"Reusing finished transcode {media_file.transcode_finished_path}")
+        return True
+
+    if not ensure_local_copy(media_file):
+        return False
+
+    return transcode_media_file(media_file)
+
+
+def publish_optimized_file(media_file: MediaSourceInfo) -> bool:
+    """Copy the finished transcode to the output directory and finalize it."""
+    media_file.optimized_pending_path.parent.mkdir(parents=True, exist_ok=True)
+    expected_size = media_file.transcode_finished_path.stat().st_size
+    pending_exists = media_file.optimized_pending_path.exists()
+    if pending_exists and media_file.optimized_pending_path.stat().st_size == expected_size:
+        log.info(f"Reusing completed pending copy {media_file.optimized_pending_path}")
+    else:
+        if pending_exists:
+            log.info(f"Resuming copy to {media_file.optimized_pending_path}")
         else:
-            log.info(f"Reusing finished transcode {media_file.transcode_finished_path}")
-
-        media_file.optimized_pending_path.parent.mkdir(parents=True, exist_ok=True)
+            log.info(f"Copying {media_file.transcode_finished_path} to {media_file.optimized_pending_path}")
         try:
             subprocess.run(
                 [
                     "rsync",
-                    "--inplace",
+                    "--inplace", # SMB behaves weird with partial file writes
                     f"--bwlimit={settings.rsync_bwlimit_kbps}",
                     str(media_file.transcode_finished_path),
                     str(media_file.optimized_pending_path),
@@ -150,42 +194,65 @@ def optimize_media_file(media_file: MediaSourceInfo) -> bool:
             log.error(f"Failed to copy {media_file.transcode_finished_path} to {media_file.optimized_pending_path}: {e}")
             return False
 
-        expected_size = media_file.transcode_finished_path.stat().st_size
-        actual_size = media_file.optimized_pending_path.stat().st_size if media_file.optimized_pending_path.exists() else -1
-        if actual_size != expected_size:
-            log.error(
-                f"Incomplete copy to {media_file.optimized_pending_path}: expected {expected_size} bytes, got {actual_size} bytes"
-            )
+    actual_size = media_file.optimized_pending_path.stat().st_size if media_file.optimized_pending_path.exists() else -1
+    if actual_size != expected_size:
+        log.error(
+            f"Incomplete copy to {media_file.optimized_pending_path}: expected {expected_size} bytes, got {actual_size} bytes"
+        )
+        return False
+
+    try:
+        media_file.optimized_pending_path.rename(media_file.optimized_path)
+        log.info(f"Renamed {media_file.optimized_pending_path} to {media_file.optimized_path}")
+    except OSError as e:
+        log.error(f"Failed to rename {media_file.optimized_pending_path} to {media_file.optimized_path}: {e}")
+        return False
+
+    try:
+        media_file.transcode_finished_path.unlink()
+    except OSError as e:
+        log.warning(f"Failed to remove finished transcode {media_file.transcode_finished_path}: {e}")
+
+    return True
+
+
+def cleanup_incomplete_transcode(media_file: MediaSourceInfo) -> None:
+    """Remove a partial transcode; a partial local copy is kept so rsync can resume it."""
+    path = media_file.transcode_temp_path
+    if path.exists():
+        try:
+            path.unlink()
+        except OSError as e:
+            log.error(f"Failed to remove temp file {path}: {e}")
+
+
+def optimize_media_file(media_file: MediaSourceInfo) -> bool:
+    if not media_file.is_4k_or_higher:
+        log.info(f"Skipping non-4K file: {media_file.source}")
+        return False
+
+    media_file.local_copy_temp_path.parent.mkdir(parents=True, exist_ok=True)
+    media_file.transcode_temp_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        if media_file.optimized_path.exists():
+            log.info(f"Already optimized: {media_file.optimized_path}")
+            return True
+
+        if not ensure_transcode(media_file):
             return False
 
-        try:
-            media_file.optimized_pending_path.rename(media_file.optimized_path)
-            log.info(f"Renamed {media_file.optimized_pending_path} to {media_file.optimized_path}")
-        except OSError as e:
-            log.error(f"Failed to rename {media_file.optimized_pending_path} to {media_file.optimized_path}: {e}")
-            return False
-
-        try:
-            media_file.transcode_finished_path.unlink()
-        except OSError as e:
-            log.warning(f"Failed to remove finished transcode {media_file.transcode_finished_path}: {e}")
-
-        return True
+        return publish_optimized_file(media_file)
     finally:
-        for path in (media_file.local_copy_path, media_file.transcode_temp_path):
-            if path.exists():
-                try:
-                    path.unlink()
-                except OSError as e:
-                    log.error(f"Failed to remove temp file {path}: {e}")
+        cleanup_incomplete_transcode(media_file)
 
 
 def process_job(media_file: MediaSourceInfo) -> None:
     """
     Process a single media file for optimization.
 
-    1. rsync `source` to `local_copy_path`.
-    2. Transcode `local_copy_path` file to `transcode_temp_path`.
+    1. rsync `source` to `local_copy_temp_path`, then rename to `local_copy_finished_path`.
+    2. Transcode `local_copy_finished_path` to `transcode_temp_path`.
     3. Atomically rename the transcoded file from `transcode_temp_path` to `transcode_finished_path`.
     4. Rsync `transcode_finished_path` to `optimized_pending_path`.
     5. Atomically rename the optimized file from `optimized_pending_path` to `optimized_path`.
@@ -203,11 +270,20 @@ def process_job(media_file: MediaSourceInfo) -> None:
         f"Started optimizing {media_file.source} to {media_file.optimized_path}",
     )
 
-    if optimize_media_file(media_file):
+    success = optimize_media_file(media_file)
+    if success:
         send_notification(
             "Optimization finished",
             f"Finished optimizing {media_file.source} to {media_file.optimized_path}",
         )
+
+        # Clean up all temporary files
+        for path in media_file.all_temp_paths:
+            if path.exists():
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as e:
+                    log.error(f"Failed to remove temp file {path}: {e}")
     else:
         send_notification(
             "Optimization failed",
