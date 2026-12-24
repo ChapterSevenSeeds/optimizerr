@@ -19,30 +19,35 @@ class MediaSourceInfo:
         return self.library.name
 
     @cached_property
-    def optimized_path_relative(self) -> Path:
-        return self.source.relative_to(self.library).with_name(f"{self.source.stem} - 1080p.mp4")
+    def source_folder_stub(self) -> Path:
+        return (self.library_name / self.source.relative_to(self.library)).parent
 
     @cached_property
     def optimized_path(self) -> Path:
-        return (settings.output_dir / self.library_name / self.optimized_path_relative).resolve()
+        """The final optimized path for the media file."""
+        return (settings.output_dir / self.source_folder_stub).with_name(f"{self.source.stem} - 1080p.mp4").resolve()
 
     @cached_property
     def optimized_pending_path(self) -> Path:
+        """The pending optimized path for the media file."""
         return self.optimized_path.with_suffix(".pending")
 
     @cached_property
-    def local_copy_path(self) -> Path:
-        # Copy the source locally first so ffmpeg is not bound by SMB read speed.
-        relative = self.source.relative_to(self.library)
-        return (Path(tempfile.gettempdir()) / "source-copies" / self.library_name / relative).resolve()
+    def local_copy_temp_path(self) -> Path:
+        """The path of the local copy of the source"""
+        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / self.source.name).with_name(f"{self.source.name} - TEMP").with_suffix(self.source.suffix).resolve()
+
+    @cached_property
+    def local_copy_finished_path(self) -> Path:
+        return self.local_copy_temp_path.with_name(f"{self.source.name} - FINISHED")
 
     @cached_property
     def transcode_temp_path(self) -> Path:
-        return (Path(tempfile.gettempdir()) / self.library_name / self.optimized_path_relative).resolve()
+        return self.local_copy_temp_path.with_name(f"{self.source.name} - TRANSCODING")
 
     @cached_property
     def transcode_finished_path(self) -> Path:
-        return self.transcode_temp_path.with_suffix(".transcoded")
+        return self.transcode_temp_path.with_name(f"{self.source.name} - TRANSCODED")
 
     @cached_property
     def ffprobe_info(self) -> dict[str, Any]:

@@ -60,23 +60,11 @@ def log_orphaned_output_files(expected_files: set[Path]) -> None:
             log.warning(f"Orphaned file in output directory: {path}")
 
 
-def cleanup_dangling_files(media_file: MediaSourceInfo) -> None:
-    for path in (
-        media_file.local_copy_path,
-        media_file.transcode_temp_path,
-        media_file.optimized_pending_path,
-    ):
-        if not path.exists():
-            continue
-
-        log.warning(f"Removing leftover file: {path}")
-        try:
-            path.unlink()
-        except OSError as e:
-            log.error(f"Failed to remove leftover file {path}: {e}")
-
-
 def optimize_media_file(media_file: MediaSourceInfo) -> bool:
+    if not media_file.is_4k_or_higher:
+        log.info(f"Skipping non-4K file: {media_file.source}")
+        return False
+    
     media_file.local_copy_path.parent.mkdir(parents=True, exist_ok=True)
     media_file.transcode_temp_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -193,14 +181,15 @@ def optimize_media_file(media_file: MediaSourceInfo) -> bool:
 
 
 def process_job(media_file: MediaSourceInfo) -> None:
-    cleanup_dangling_files(media_file)
+    """
+    Process a single media file for optimization.
 
-    if media_file.optimized_path.exists():
-        if media_file.transcode_finished_path.exists():
-            media_file.transcode_finished_path.unlink()
-        log.debug(f"Already optimized: {media_file.source}")
-        return
-
+    1. rsync `source` to `local_copy_path`.
+    2. Transcode `local_copy_path` file to `transcode_temp_path`.
+    3. Atomically rename the transcoded file from `transcode_temp_path` to `transcode_finished_path`.
+    4. Rsync `transcode_finished_path` to `optimized_pending_path`.
+    5. Atomically rename the optimized file from `optimized_pending_path` to `optimized_path`.
+    """
     try:
         if not media_file.is_4k_or_higher:
             return
