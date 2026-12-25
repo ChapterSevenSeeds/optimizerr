@@ -53,12 +53,15 @@ def test_server_cli_processes_library_logs_settings_and_shuts_down_cleanly(
     output_dir.mkdir()
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
+    stale_temp = temp_root / "optimizerr" / "Movies" / "Stale.mkv.transcoded"
+    stale_temp.parent.mkdir(parents=True)
+    stale_temp.write_bytes(b"left over from previous run")
 
     relative_path = Path("Very Long Folder Name") / "Another Very Long Folder Name" / "Movie.mkv"
     source = library / relative_path
     source.parent.mkdir(parents=True)
     shutil.copyfile(video_4k_sdr, source)
-    optimized = output_dir / "Movies" / relative_path.parent / "Movie - 1080p.mp4"
+    optimized = output_dir / "Movies" / relative_path.parent / "Movie.mkv - 1080p.mp4"
 
     env = os.environ.copy()
     env.update(

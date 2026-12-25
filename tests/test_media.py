@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from media import probe_media_file
+from media import probe_media_file, purge_temp_artifacts
 from tests.harness import AppHarness, make_source_info
 
 
@@ -18,8 +18,8 @@ def test_media_paths_for_nested_source(app: AppHarness) -> None:
 
     assert info.library_name == "Movies"
     assert info.source_folder_stub == folder_stub
-    assert info.optimized_path == (app.output_dir / folder_stub / "Movie - 1080p.mp4").resolve()
-    assert info.optimized_pending_path == (app.output_dir / folder_stub / "Movie - 1080p.pending").resolve()
+    assert info.optimized_path == (app.output_dir / folder_stub / "Movie.mkv - 1080p.mp4").resolve()
+    assert info.optimized_pending_path == (app.output_dir / folder_stub / "Movie.mkv - 1080p.pending").resolve()
     assert info.local_copy_path == (local_base / "Movie.mkv").resolve()
     assert info.local_copy_temp_path == (local_base / "Movie.mkv.partial").resolve()
     assert info.transcode_temp_path == (local_base / "Movie.mkv.transcoding").resolve()
@@ -37,7 +37,7 @@ def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> Non
     root_source = app.write_bytes_at(app.library / "Root.mkv", b"content")
     root_info = make_source_info(app.library, root_source)
     assert root_info.source_folder_stub == Path("Movies")
-    assert root_info.optimized_path == (app.output_dir / "Movies" / "Root - 1080p.mp4").resolve()
+    assert root_info.optimized_path == (app.output_dir / "Movies" / "Root.mkv - 1080p.mp4").resolve()
     assert root_info.local_copy_path == (app.temp_root / "optimizerr" / "Movies" / "Root.mkv").resolve()
 
     dotted_source = app.write_bytes_at(
@@ -45,7 +45,7 @@ def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> Non
         b"content",
     )
     dotted_info = make_source_info(app.library, dotted_source)
-    assert dotted_info.optimized_path.name == "Movie.2024.1080p - 1080p.mp4"
+    assert dotted_info.optimized_path.name == "Movie.2024.1080p.mkv - 1080p.mp4"
     assert dotted_info.local_copy_path.name == "Movie.2024.1080p.mkv"
     assert dotted_info.transcode_temp_path.name == "Movie.2024.1080p.mkv.transcoding"
     assert dotted_info.transcode_finished_path.name == "Movie.2024.1080p.mkv.transcoded"
@@ -61,6 +61,8 @@ def test_media_temp_paths_do_not_collide_for_same_stem(app: AppHarness) -> None:
     assert mkv_info.local_copy_temp_path != mp4_info.local_copy_temp_path
     assert mkv_info.transcode_temp_path != mp4_info.transcode_temp_path
     assert mkv_info.transcode_finished_path != mp4_info.transcode_finished_path
+    assert mkv_info.optimized_path != mp4_info.optimized_path
+    assert mkv_info.optimized_pending_path != mp4_info.optimized_pending_path
 
 
 def test_media_probe_properties(
@@ -95,3 +97,13 @@ def test_probe_media_file_raises_on_invalid_media(app: AppHarness) -> None:
 
     with pytest.raises(subprocess.CalledProcessError):
         probe_media_file(source)
+
+
+def test_purge_temp_artifacts_removes_leftover_temp_root(app: AppHarness) -> None:
+    leftover = app.temp_root / "optimizerr" / "Movies" / "Movie.mkv.transcoded"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"stale transcode")
+
+    purge_temp_artifacts()
+
+    assert not (app.temp_root / "optimizerr").exists()

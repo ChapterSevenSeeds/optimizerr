@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable
@@ -12,6 +13,10 @@ from typing import TypedDict
 from config import settings
 
 log = logging.getLogger(__name__)
+
+
+def _temp_root() -> Path:
+    return Path(tempfile.gettempdir()) / "optimizerr"
 
 
 class FFProbeStream(TypedDict, total=False):
@@ -46,7 +51,7 @@ class MediaSourceInfo:
     @property
     def optimized_path(self) -> Path:
         """The final optimized path for the media file."""
-        return (settings.output_dir / self.source_folder_stub / f"{self.source.stem} - 1080p.mp4").resolve()
+        return (settings.output_dir / self.source_folder_stub / f"{self.source.name} - 1080p.mp4").resolve()
 
     @property
     def optimized_pending_path(self) -> Path:
@@ -56,7 +61,7 @@ class MediaSourceInfo:
     @property
     def local_copy_path(self) -> Path:
         """The path of the completed local copy of the source."""
-        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / self.source.name).resolve()
+        return (_temp_root() / self.source_folder_stub / self.source.name).resolve()
 
     @property
     def local_copy_temp_path(self) -> Path:
@@ -80,6 +85,17 @@ class MediaSourceInfo:
             self.transcode_finished_path,
             self.optimized_pending_path,
         ]
+
+
+def purge_temp_artifacts() -> None:
+    """Remove unverified temporary artifacts left over from a previous process."""
+    root = _temp_root()
+    if not root.exists():
+        return
+    try:
+        shutil.rmtree(root)
+    except OSError as e:
+        log.warning(f"Failed to purge temporary artifacts at {root}: {e}")
 
 
 def _remove_paths(paths: Iterable[Path], *, strict: bool) -> None:

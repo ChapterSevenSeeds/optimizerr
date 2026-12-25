@@ -33,7 +33,7 @@ def main() -> None:
     from http_stats import StatsServer, start_stats_server
     from job_processor import JobProcessor
     from jobs import EnqueueOutcome, FailedState, FinishedState, JobStore, ProcessingState, StartingState
-    from media import MediaSourceInfo
+    from media import MediaSourceInfo, purge_temp_artifacts
     from notifications import send_notification
 
     FORMAT = "%(asctime)s %(levelname)s %(message)s"
@@ -43,6 +43,7 @@ def main() -> None:
     logging.getLogger("asyncio").setLevel(logging.INFO)
 
     settings.log_summary(log)
+    purge_temp_artifacts()
 
     expected_files: set[Path] = set()
     first_scan = True
