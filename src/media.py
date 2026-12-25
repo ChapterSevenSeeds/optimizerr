@@ -45,8 +45,13 @@ class MediaSourceInfo:
 
     @cached_property
     def local_copy_path(self) -> Path:
-        """The path of the local copy of the source."""
+        """The path of the completed local copy of the source."""
         return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / self.source.name).resolve()
+
+    @cached_property
+    def local_copy_temp_path(self) -> Path:
+        """The path used while the local copy is still being synced."""
+        return self.local_copy_path.with_name(f"{self.local_copy_path.name}.partial")
 
     @cached_property
     def transcode_temp_path(self) -> Path:
@@ -60,6 +65,7 @@ class MediaSourceInfo:
     def all_temp_paths(self) -> list[Path]:
         return [
             self.local_copy_path,
+            self.local_copy_temp_path,
             self.transcode_temp_path,
             self.transcode_finished_path,
             self.optimized_pending_path,

@@ -7,15 +7,14 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import apprise
-from rich.logging import RichHandler
 
 from config import settings
 from media import MediaSourceInfo
 
 
-FORMAT = "%(message)s"
+FORMAT = "%(asctime)s %(levelname)s %(message)s"
 logging.basicConfig(
-    level="NOTSET", format=FORMAT, datefmt="[%X]", handlers=[RichHandler(rich_tracebacks=True)]
+    level="NOTSET", format=FORMAT, datefmt="[%X]"
 )
 log = logging.getLogger("rich")
 logging.getLogger("apprise").setLevel(logging.INFO)
@@ -61,28 +60,28 @@ def log_orphaned_output_files(expected_files: set[Path]) -> None:
 
 
 def ensure_local_copy(media_file: MediaSourceInfo) -> bool:
-    """Ensure the local copy matches the source using rsync's checksum validation."""
-    log.info(f"Syncing {media_file.source} to local path {media_file.local_copy_path}")
-    command = [
-        "rsync",
-        "-a",
-        "--partial",
-        "--info=progress2",
-        "--outbuf=N",
-        f"--bwlimit={settings.rsync_bwlimit_kbps}",
-    ]
+    """Ensure a completed local copy of the source exists."""
+    local_copy = media_file.local_copy_path
+    local_copy_temp = media_file.local_copy_temp_path
+    log.info(f"Syncing {media_file.source} to local path {local_copy}")
     try:
-        local_copy = media_file.local_copy_path
         local_copy.parent.mkdir(parents=True, exist_ok=True)
-        if local_copy.exists() and local_copy.stat().st_size == media_file.source.stat().st_size:
-            # Only checksum an existing full-size copy. Checksumming a fresh or partial
-            # copy makes rsync read the entire source before transferring, bypassing
-            # --bwlimit and saturating the network.
-            command.append("-c")
-        command.extend([str(media_file.source), str(local_copy)])
-        subprocess.run(command, check=True)
+        subprocess.run(
+            [
+                "rsync",
+                "-a",
+                "--info=progress2",
+                "--outbuf=N",
+                f"--bwlimit={settings.rsync_bwlimit_kbps}",
+                str(media_file.source),
+                str(local_copy_temp),
+            ],
+            check=True,
+        )
+        local_copy_temp.rename(local_copy)
+        log.info(f"Renamed {local_copy_temp} to {local_copy}")
     except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
-        log.error(f"Failed to copy {media_file.source} to {media_file.local_copy_path}: {e}")
+        log.error(f"Failed to copy {media_file.source} to {local_copy}: {e}")
         return False
 
     return True
@@ -243,7 +242,7 @@ def process_job(media_file: MediaSourceInfo) -> bool:
     """
     Process a single media file for optimization.
 
-    1. rsync `source` to `local_copy_finished_path`.
+    1. rsync `source` to `local_copy_temp_path`, then rename to `local_copy_path`.
     2. Transcode `local_copy_finished_path` to `transcode_temp_path`.
     3. Atomically rename the transcoded file from `transcode_temp_path` to `transcode_finished_path`.
     4. Rsync `transcode_finished_path` to `optimized_pending_path`.

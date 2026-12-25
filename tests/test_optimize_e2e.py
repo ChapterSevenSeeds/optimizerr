@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tests.harness import SRC_DIR, AppHarness, assert_optimized_output
@@ -101,22 +102,54 @@ def test_new_local_copy_uses_progress_without_network_checksum(
     assert "-c" not in commands[0]
 
 
-def test_rsync_repairs_stale_local_copy(
+def test_local_copy_uses_temp_extension_until_rsync_completes(
     app: AppHarness,
     video_4k_sdr,
-    caplog,
+    monkeypatch,
 ) -> None:
     info = app.add_source(video_4k_sdr, "Movie.mkv")
     source_bytes = info.source.read_bytes()
-    corrupted_bytes = bytearray(source_bytes)
-    corrupted_bytes[len(corrupted_bytes) // 2] ^= 0xFF
-    local_copy = app.write_bytes_at(info.local_copy_path, bytes(corrupted_bytes))
-    shutil.copystat(info.source, local_copy)
+    app.write_bytes_at(info.local_copy_temp_path, source_bytes[: max(1, len(source_bytes) // 2)])
+    commands: list[list[str]] = []
+    real_run = app.main.subprocess.run
+
+    def spy(command, *args, **kwargs):
+        commands.append(command)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(app.main.subprocess, "run", spy)
+
+    assert app.main.ensure_local_copy(info)
+    assert "--partial" not in commands[0]
+    assert str(info.local_copy_temp_path) in commands[0]
+    assert not info.local_copy_temp_path.exists()
+    assert info.local_copy_path.read_bytes() == source_bytes
+
+
+def test_rsync_updates_stale_local_copy_without_checksum(
+    app: AppHarness,
+    video_4k_sdr,
+    caplog,
+    monkeypatch,
+) -> None:
+    info = app.add_source(video_4k_sdr, "Movie.mkv")
+    source_bytes = info.source.read_bytes()
+    app.write_bytes_at(info.local_copy_path, b"stale copy")
+    commands: list[list[str]] = []
+    real_run = app.main.subprocess.run
+
+    def spy(command, *args, **kwargs):
+        commands.append(command)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(app.main.subprocess, "run", spy)
 
     with caplog.at_level(logging.INFO, logger="rich"):
         assert app.main.ensure_local_copy(info)
 
     assert "Syncing" in caplog.text
+    assert "-c" not in commands[0]
+    assert "--partial" not in commands[0]
     assert info.local_copy_path.read_bytes() == source_bytes
 
 
@@ -204,7 +237,10 @@ def test_cli_script_processes_library(tmp_path, video_4k_sdr) -> None:
     output_dir.mkdir()
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
-    shutil.copyfile(video_4k_sdr, library / "Movie.mkv")
+    relative_path = Path("Very Long Folder Name") / "Another Very Long Folder Name" / "Movie.mkv"
+    source = library / relative_path
+    source.parent.mkdir(parents=True)
+    shutil.copyfile(video_4k_sdr, source)
 
     env = os.environ.copy()
     env.update(
@@ -229,6 +265,8 @@ def test_cli_script_processes_library(tmp_path, video_4k_sdr) -> None:
     )
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    assert "Reached max_jobs limit of 1; stopping" in result.stdout + result.stderr
-    assert_optimized_output(output_dir / "Movies" / "Movie - 1080p.mp4")
+    output = result.stdout + result.stderr
+    assert "Reached max_jobs limit of 1; stopping" in output
+    assert any("Optimizing file" in line and str(source) in line for line in output.splitlines())
+    assert_optimized_output(output_dir / "Movies" / relative_path.parent / "Movie - 1080p.mp4")
     assert not any(path.is_file() for path in temp_root.rglob("*"))
