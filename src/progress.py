@@ -13,22 +13,10 @@ _FFMPEG_SPEED_RE = re.compile(r"^([\d.]+)x$")
 
 
 def _iter_output_lines(stream: IO[str]) -> Iterator[str]:
-    buffer = ""
-    while True:
-        chunk = stream.read(4096)
-        if not chunk:
-            break
-        buffer += chunk
-        parts = re.split(r"[\r\n]", buffer)
-        buffer = parts.pop()
-        for part in parts:
-            line = part.strip()
-            if line:
-                yield line
-
-    remaining = buffer.strip()
-    if remaining:
-        yield remaining
+    for raw_line in stream:
+        line = raw_line.strip()
+        if line:
+            yield line
 
 
 def run_streaming_command(

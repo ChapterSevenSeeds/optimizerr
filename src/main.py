@@ -305,11 +305,10 @@ def publish_optimized_file(media_file: MediaSourceInfo, tracker: StatsTracker | 
 
 def cleanup_temp_files(media_file: MediaSourceInfo, paths: list[Path]) -> None:
     for path in paths:
-        if path.exists():
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as e:
-                log.error(f"Failed to remove temp file {path}: {e}")
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            log.error(f"Failed to remove temp file {path}: {e}")
 
 
 def cleanup_incomplete_transcode(media_file: MediaSourceInfo) -> None:
