@@ -232,7 +232,7 @@ def optimize_media_file(media_file: MediaSourceInfo) -> bool:
         cleanup_incomplete_transcode(media_file)
 
 
-def process_job(media_file: MediaSourceInfo) -> None:
+def process_job(media_file: MediaSourceInfo) -> bool:
     """
     Process a single media file for optimization.
 
@@ -241,14 +241,18 @@ def process_job(media_file: MediaSourceInfo) -> None:
     3. Atomically rename the transcoded file from `transcode_temp_path` to `transcode_finished_path`.
     4. Rsync `transcode_finished_path` to `optimized_pending_path`.
     5. Atomically rename the optimized file from `optimized_pending_path` to `optimized_path`.
+
+    Returns True when the file was actually optimized, False when it was skipped or failed.
     """
     try:
         if not media_file.is_4k_or_higher:
-            return
+            log.info(f"Skipping non-4K file: {media_file.source}")
+            return False
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         log.error(f"Failed to probe {media_file.source}: {e}")
-        return
+        return False
 
+    already_optimized = media_file.optimized_path.exists()
     log.info(f"Optimizing file {media_file.source} to {media_file.optimized_path}")
     send_notification(
         "Optimization started",
@@ -275,6 +279,8 @@ def process_job(media_file: MediaSourceInfo) -> None:
             f"Failed to optimize {media_file.source}",
         )
 
+    return success and not already_optimized
+
 
 def consume_jobs(jobs: queue.Queue[MediaSourceInfo | None], stop_event: threading.Event) -> None:
     seen_sources: set[Path] = set()
@@ -287,11 +293,12 @@ def consume_jobs(jobs: queue.Queue[MediaSourceInfo | None], stop_event: threadin
             if media_file.source in seen_sources:
                 continue
             seen_sources.add(media_file.source)
-            process_job(media_file)
-            processed_jobs += 1
-            if settings.max_jobs is not None and processed_jobs >= settings.max_jobs:
-                stop_event.set()
-                return
+            if process_job(media_file):
+                processed_jobs += 1
+                if settings.max_jobs is not None and processed_jobs >= settings.max_jobs:
+                    log.info(f"Reached max_jobs limit of {settings.max_jobs}; stopping")
+                    stop_event.set()
+                    return
         finally:
             jobs.task_done()
 

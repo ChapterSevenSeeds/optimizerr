@@ -1,10 +1,18 @@
+from __future__ import annotations
+
 import logging
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+from typing import TYPE_CHECKING
 
 from tests.harness import SRC_DIR, AppHarness, assert_optimized_output
+
+if TYPE_CHECKING:
+    from media import MediaSourceInfo
 
 
 def test_optimizes_4k_sdr_video(app: AppHarness, video_4k_sdr) -> None:
@@ -30,14 +38,41 @@ def test_optimizes_4k_hdr_video(app: AppHarness, video_4k_hdr) -> None:
     assert not any(path.exists() for path in info.all_temp_paths)
 
 
-def test_skips_non_4k_video(app: AppHarness, video_1080p) -> None:
+def test_skips_non_4k_video(app: AppHarness, video_1080p, caplog) -> None:
     info = app.add_source(video_1080p, "Movie.mp4")
     assert not info.is_4k_or_higher
 
-    app.main.process_job(info)
+    with caplog.at_level(logging.INFO, logger="rich"):
+        app.main.process_job(info)
 
+    assert "Skipping non-4K file" in caplog.text
     assert not info.optimized_path.exists()
     assert not any(path.exists() for path in info.all_temp_paths)
+
+
+def test_max_jobs_only_counts_actual_transcodes(
+    app: AppHarness,
+    video_1080p,
+    video_4k_sdr,
+    caplog,
+) -> None:
+    skipped = app.add_source(video_1080p, "A - non4k.mp4")
+    transcoded = app.add_source(video_4k_sdr, "B - 4k.mkv")
+    app.config.settings.max_jobs = 1
+
+    jobs: queue.Queue[MediaSourceInfo | None] = queue.Queue()
+    jobs.put(skipped)
+    jobs.put(transcoded)
+    stop_event = threading.Event()
+
+    with caplog.at_level(logging.INFO, logger="rich"):
+        app.main.consume_jobs(jobs, stop_event)
+
+    assert stop_event.is_set()
+    assert "Skipping non-4K file" in caplog.text
+    assert "Reached max_jobs limit of 1; stopping" in caplog.text
+    assert not skipped.optimized_path.exists()
+    assert_optimized_output(transcoded.optimized_path)
 
 
 def test_rsync_repairs_stale_local_copy(
@@ -168,5 +203,6 @@ def test_cli_script_processes_library(tmp_path, video_4k_sdr) -> None:
     )
 
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "Reached max_jobs limit of 1; stopping" in result.stdout + result.stderr
     assert_optimized_output(output_dir / "Movies" / "Movie - 1080p.mp4")
     assert not any(path.is_file() for path in temp_root.rglob("*"))
