@@ -162,7 +162,6 @@ class MockStatsStore:
         base: JobBaseContract = {
             "source_path": job.source_path,
             "display_name": job.display_name,
-            "size_bytes": job.size_bytes,
             "processing_tries": job.processing_tries,
         }
         if job.state == "queued":

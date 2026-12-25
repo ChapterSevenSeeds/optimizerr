@@ -16,7 +16,7 @@ Converts 4K media to low-bitrate, universally compatible 1080p MP4 files for Ple
 
 ## HTTP stats
 
-The backend serves a readonly stats UI at `http://<host>:<http_port>/` and JSON data at `GET /api/stats`. It exposes the queued items, the current job (name, source path, size, state, progress, and ETA), and uses `copy_local`, `ffmpeg`, and `copy_remote` as job states.
+The backend serves a readonly stats UI at `http://<host>:<http_port>/` and JSON data at `GET /api/stats`. It exposes the queued items and the current job (name, source path, state, progress, and ETA), and uses `copy_local`, `ffmpeg`, and `copy_remote` as job states.
 
 The OpenAPI 3.1 document is generated from the Python contract types in `src/stats.py`, served at `GET /openapi.json`, and can also be emitted directly with:
 

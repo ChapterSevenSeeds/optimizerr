@@ -2,22 +2,15 @@ import logging
 import mimetypes
 import os
 import threading
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from media import MediaSourceInfo, probe_media_file
+from media import MediaSourceInfo
 
 log = logging.getLogger(__name__)
 
 
 class VideoFileScanner:
-    @dataclass(frozen=True)
-    class __CacheItem:
-        path: Path
-        last_modified: float
-        last_size: int
-
     def __init__(
         self,
         sources: list[Path],
@@ -44,13 +37,13 @@ class VideoFileScanner:
         self.rescan_interval_seconds = rescan_interval_seconds
         self.callback = callback
         self.on_scan_complete = on_scan_complete
-        self._file_cache: set[VideoFileScanner.__CacheItem] = set()
+        self._file_cache: dict[Path, int] = {}
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     def scan_once(self) -> int:
         """Scan all sources once and return the number of newly queued video files."""
-        next_cache: set[VideoFileScanner.__CacheItem] = set()
+        next_cache: dict[Path, int] = {}
         scan_complete = True
         queued = 0
 
@@ -82,15 +75,15 @@ class VideoFileScanner:
                         log.warning(f"Failed to stat {path}: {e}")
                         continue
 
-                    cache_item = VideoFileScanner.__CacheItem(path, stat.st_mtime, stat.st_size)
-                    if cache_item in self._file_cache:
-                        next_cache.add(cache_item)
+                    modified_ns = stat.st_mtime_ns
+                    if self._file_cache.get(path) == modified_ns:
+                        next_cache[path] = modified_ns
                         log.info(f"Video file already in cache: {path}")
                         continue
 
                     log.info(f"Adding new video file to cache: {path}")
                     try:
-                        media_file = probe_media_file(source, path)
+                        media_file = MediaSourceInfo(library=source, source=path)
                         accepted = self.callback(media_file)
                     except Exception:
                         log.exception(f"Error handling video file: {path}")
@@ -98,8 +91,7 @@ class VideoFileScanner:
                     if not accepted:
                         log.info(f"Video file not accepted yet; will retry on next scan: {path}")
                         continue
-                    self._file_cache.add(cache_item)
-                    next_cache.add(cache_item)
+                    next_cache[path] = modified_ns
                     queued += 1
             except OSError as e:
                 scan_complete = False

@@ -7,10 +7,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from enum import Enum, auto
 from pathlib import Path
 from typing import Literal
 
-from media import MediaSourceInfo
+from media import MediaSourceInfo, invalidate_media_artifacts
 from stats import (
     JobBaseContract,
     JobContract,
@@ -80,6 +81,12 @@ type ProcessingState = (
 ACTIVE_STATES = (StartingState, CopyLocalState, FfmpegState, CopyRemoteState)
 
 
+class EnqueueOutcome(Enum):
+    ENQUEUED = auto()
+    ALREADY_KNOWN = auto()
+    BUSY = auto()
+
+
 def progress_contract(
     unit: ProgressUnit,
     processed: float,
@@ -107,6 +114,7 @@ def progress_contract(
 @dataclass
 class Job:
     media: MediaSourceInfo
+    source_mtime_ns: int
     state: ProcessingState = field(default_factory=QueuedState)
     processing_tries: int = 0
     retry_at: float = 0.0
@@ -116,7 +124,6 @@ class Job:
         base: JobBaseContract = {
             "source_path": str(self.media.source),
             "display_name": self.media.source.name,
-            "size_bytes": self.media.size_bytes,
             "processing_tries": self.processing_tries,
         }
         state = self.state
@@ -185,54 +192,71 @@ class JobStore:
         except Exception:
             log.exception(f"Error in job update callback for {media_file.source}")
 
-    def _invalidate_intermediates(
-        self,
-        media_file: MediaSourceInfo,
-        include_optimized: bool = False,
-    ) -> None:
-        paths = [*media_file.all_temp_paths, media_file.optimized_path] if include_optimized else media_file.all_temp_paths
-        for path in paths:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as e:
-                log.warning(f"Failed to remove outdated file {path}: {e}")
-
-    def is_busy(self, source: Path) -> bool:
-        with self._condition:
-            job = self._jobs.get(source)
-            return job is not None and (job.claimed or isinstance(job.state, ACTIVE_STATES))
-
-    def enqueue(self, media_file: MediaSourceInfo) -> bool:
+    def enqueue(self, media_file: MediaSourceInfo) -> EnqueueOutcome:
+        source_mtime_ns = media_file.source.stat().st_mtime_ns
         with self._condition:
             existing = self._jobs.get(media_file.source)
             if existing is None:
                 # We haven't seen this file yet.
-                self._jobs[media_file.source] = Job(media=media_file)
+                self._jobs[media_file.source] = Job(
+                    media=media_file,
+                    source_mtime_ns=source_mtime_ns,
+                )
                 self._revision += 1
                 self._condition.notify_all()
             else:
-                if existing.media.source_version == media_file.source_version:
-                    # The source version hasn't changed, so we don't need to enqueue it again.
-                    return False
+                if existing.source_mtime_ns == source_mtime_ns:
+                    # The source mtime hasn't changed, so we don't need to enqueue it again.
+                    return EnqueueOutcome.ALREADY_KNOWN
 
                 if existing.claimed or isinstance(existing.state, ACTIVE_STATES):
                     # This job is currently in progress. We will ignore it now and try to add it again on the next go around.
-                    return False
+                    return EnqueueOutcome.BUSY
 
-                # If we get here, then a file was found that belongs to a job we've seen before, but it is different than what is stored in the job.
-                # We need to go clean up any intermediates related to the old media before updating the job.
-                was_finished = isinstance(existing.state, FinishedState)
-                old_media = existing.media
+                # Clean up artifacts from the old version before committing the replacement.
+                invalidate_media_artifacts(existing.media)
                 existing.media = media_file
+                existing.source_mtime_ns = source_mtime_ns
                 existing.state = QueuedState()
                 existing.retry_at = 0.0
                 existing.claimed = False
-                self._invalidate_intermediates(old_media, include_optimized=was_finished)
                 self._revision += 1
                 self._condition.notify_all()
 
         self._notify(media_file, QueuedState())
-        return True
+        return EnqueueOutcome.ENQUEUED
+
+    def update_source(self, media_file: MediaSourceInfo, source_mtime_ns: int) -> None:
+        """Sync a claimed job's source mtime without changing its state."""
+        with self._condition:
+            job = self._jobs.get(media_file.source)
+            if job is None:
+                log.warning(f"Tried to update unknown job {media_file.source}")
+                return
+            if job.source_mtime_ns != source_mtime_ns:
+                invalidate_media_artifacts(job.media)
+            job.media = media_file
+            job.source_mtime_ns = source_mtime_ns
+            self._revision += 1
+            self._condition.notify_all()
+
+    def requeue_media(self, media_file: MediaSourceInfo, source_mtime_ns: int) -> None:
+        """Put a claimed job back in the queue after its source changed during processing."""
+        with self._condition:
+            job = self._jobs.get(media_file.source)
+            if job is None:
+                log.warning(f"Tried to requeue unknown job {media_file.source}")
+                return
+            invalidate_media_artifacts(job.media)
+            job.media = media_file
+            job.source_mtime_ns = source_mtime_ns
+            job.state = QueuedState()
+            job.retry_at = 0.0
+            job.claimed = False
+            self._revision += 1
+            self._condition.notify_all()
+
+        self._notify(media_file, QueuedState())
 
     def remove_job(self, media_file: MediaSourceInfo) -> None:
         with self._condition:

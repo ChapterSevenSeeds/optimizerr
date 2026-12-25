@@ -5,7 +5,6 @@
     {
       "source_path": "/media/movies/Example Movie (2025)/Example Movie.mkv",
       "display_name": "Example Movie.mkv",
-      "size_bytes": 8589934592,
       "state": "ffmpeg",
       "progress": {
         "unit": "seconds",
@@ -19,14 +18,12 @@
     {
       "source_path": "/media/movies/Another Movie (2024)/Another Movie.mkv",
       "display_name": "Another Movie.mkv",
-      "size_bytes": 12884901888,
       "state": "queued",
       "processing_tries": 0
     },
     {
       "source_path": "/media/movies/Short Film.mkv",
       "display_name": "Short Film.mkv",
-      "size_bytes": 3221225472,
       "state": "failed",
       "error_string": "ffmpeg failed: exit status 1",
       "processing_tries": 2

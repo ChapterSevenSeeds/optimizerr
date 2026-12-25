@@ -32,7 +32,7 @@ def main() -> None:
     from file_scanner import VideoFileScanner
     from http_stats import StatsServer, start_stats_server
     from job_processor import JobProcessor
-    from jobs import FailedState, FinishedState, JobStore, ProcessingState, StartingState
+    from jobs import EnqueueOutcome, FailedState, FinishedState, JobStore, ProcessingState, StartingState
     from media import MediaSourceInfo
     from notifications import send_notification
 
@@ -49,7 +49,7 @@ def main() -> None:
 
     def handle_job_update(media_file: MediaSourceInfo, state: ProcessingState) -> None:
         if isinstance(state, StartingState):
-            size_bytes = media_file.size_bytes
+            size_bytes = media_file.source.stat().st_size
             size_description = f"{humanize.naturalsize(size_bytes, binary=True)} ({size_bytes} bytes)"
             send_notification(
                 "Optimization started",
@@ -74,10 +74,8 @@ def main() -> None:
     def handle_scanned_file(media_file: MediaSourceInfo) -> bool:
         if first_scan:
             expected_files.add(media_file.optimized_path)
-        if store.enqueue(media_file):
-            return True
-        # If the job is busy, leave this version uncached so the next scan re-emits it.
-        return not store.is_busy(media_file.source)
+        # A busy rejection must stay uncached so the next scan re-emits this version.
+        return store.enqueue(media_file) is not EnqueueOutcome.BUSY
 
     def handle_scan_complete() -> None:
         nonlocal first_scan

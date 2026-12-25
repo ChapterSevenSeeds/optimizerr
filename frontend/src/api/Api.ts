@@ -42,8 +42,6 @@ export interface CopyLocalJobContract {
   /** Processing Tries */
   processing_tries: number;
   progress: ProgressContract;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */
@@ -57,8 +55,6 @@ export interface CopyRemoteJobContract {
   /** Processing Tries */
   processing_tries: number;
   progress: ProgressContract;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */
@@ -73,8 +69,6 @@ export interface FailedJobContract {
   error_string: string;
   /** Processing Tries */
   processing_tries: number;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */
@@ -88,8 +82,6 @@ export interface FfmpegJobContract {
   /** Processing Tries */
   processing_tries: number;
   progress: ProgressContract;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */
@@ -102,8 +94,6 @@ export interface FinishedJobContract {
   display_name: string;
   /** Processing Tries */
   processing_tries: number;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */
@@ -129,8 +119,6 @@ export interface QueuedJobContract {
   display_name: string;
   /** Processing Tries */
   processing_tries: number;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */
@@ -143,8 +131,6 @@ export interface StartingJobContract {
   display_name: string;
   /** Processing Tries */
   processing_tries: number;
-  /** Size Bytes */
-  size_bytes: number;
   /** Source Path */
   source_path: string;
   /** State */

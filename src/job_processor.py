@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import contextlib
 import logging
+import os
 import threading
 
 import humanize
@@ -15,7 +15,7 @@ from jobs import (
     JobStore,
     StartingState,
 )
-from media import MediaSourceInfo
+from media import MediaProbeInfo, MediaSourceInfo, cleanup_temp_artifacts, probe_media_file
 from progress import run_ffmpeg_with_progress
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,14 @@ HDR_FILTER = "scale=1920:-2,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt
 SDR_FILTER = "scale=1920:-2"
 
 
+class _SourceRequeued(Exception):
+    """Internal signal that the job was requeued because its source changed."""
+
+
+class _SourceCancelled(Exception):
+    """Internal signal that the job was cancelled because its source disappeared."""
+
+
 class JobProcessor:
     def __init__(self, store: JobStore, max_transfer_rate_kbps: int) -> None:
         self.store = store
@@ -36,7 +44,43 @@ class JobProcessor:
         self._thread: threading.Thread | None = None
         self.max_transfer_rate_kbps = max_transfer_rate_kbps
 
-    def optimize_media_file(self, media_file: MediaSourceInfo) -> None:
+    def _cancel_missing_source(self, media_file: MediaSourceInfo) -> None:
+        log.warning(f"Cancelling job because source no longer exists: {media_file.source}")
+        cleanup_temp_artifacts(media_file)
+        self.store.remove_job(media_file)
+
+    def _source_stat(self, media_file: MediaSourceInfo) -> os.stat_result:
+        try:
+            return media_file.source.stat()
+        except FileNotFoundError:
+            self._cancel_missing_source(media_file)
+            raise _SourceCancelled
+
+    def _source_is_missing(self, media_file: MediaSourceInfo) -> bool:
+        try:
+            media_file.source.stat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    def _requeue_changed_source(self, media_file: MediaSourceInfo) -> None:
+        log.info(f"Source changed while processing {media_file.source}; requeueing")
+        self.store.requeue_media(media_file, self._source_stat(media_file).st_mtime_ns)
+        raise _SourceRequeued
+
+    def _ensure_source_unchanged(self, media_file: MediaSourceInfo, source_mtime_ns: int) -> None:
+        if self._source_stat(media_file).st_mtime_ns != source_mtime_ns:
+            self._requeue_changed_source(media_file)
+
+    def optimize_media_file(
+        self,
+        media_file: MediaSourceInfo,
+        probe: MediaProbeInfo,
+        source_mtime_ns: int,
+        source_size_bytes: int,
+    ) -> None:
         local_copy = media_file.local_copy_path
         local_copy_temp = media_file.local_copy_temp_path
         transcode_temp = media_file.transcode_temp_path
@@ -50,7 +94,7 @@ class JobProcessor:
         if transcode_finished.exists():
             log.info(f"Reusing finished transcode {transcode_finished}")
         else:
-            total_bytes = media_file.size_bytes
+            total_bytes = source_size_bytes
             log.info(f"Copying {media_file.source} ({format_size(total_bytes)}) to local path {local_copy}")
             self.store.set_state(
                 media_file,
@@ -83,9 +127,10 @@ class JobProcessor:
             )
             local_copy_temp.rename(local_copy)
             log.info(f"Renamed {local_copy_temp} to {local_copy}")
+            self._ensure_source_unchanged(media_file, source_mtime_ns)
 
-            video_filter = HDR_FILTER if media_file.is_hdr else SDR_FILTER
-            duration_seconds = media_file.duration_seconds
+            video_filter = HDR_FILTER if probe.is_hdr else SDR_FILTER
+            duration_seconds = probe.duration_seconds
 
             if transcode_temp.exists():
                 log.info(f"Discarding incomplete transcode {transcode_temp}")
@@ -145,6 +190,7 @@ class JobProcessor:
             transcode_temp.rename(transcode_finished)
             log.info(f"Renamed {transcode_temp} to {transcode_finished}")
 
+        self._ensure_source_unchanged(media_file, source_mtime_ns)
         optimized_pending.parent.mkdir(parents=True, exist_ok=True)
         expected_size = transcode_finished.stat().st_size
 
@@ -196,61 +242,58 @@ class JobProcessor:
             raise OSError(
                 f"Incomplete copy to {optimized_pending}: expected {expected_size} bytes, got {actual_size} bytes"
             )
+        self._ensure_source_unchanged(media_file, source_mtime_ns)
 
         optimized_pending.rename(optimized)
         log.info(f"Renamed {optimized_pending} to {optimized}")
-
-        try:
-            transcode_finished.unlink()
-        except OSError as e:
-            log.warning(f"Failed to remove finished transcode {transcode_finished}: {e}")
 
     def process_job(self, media_file: MediaSourceInfo) -> bool:
         started = False
         success = False
         try:
-            if media_file.probe_error is not None:
-                raise RuntimeError(f"Failed to probe {media_file.source}: {media_file.probe_error}")
-            if not media_file.is_4k_or_higher:
-                log.info(f"Skipping non-4K file: {media_file.source} ({format_size(media_file.size_bytes)})")
+            stat = self._source_stat(media_file)
+            source_mtime_ns = stat.st_mtime_ns
+            source_size_bytes = stat.st_size
+            self.store.update_source(media_file, source_mtime_ns)
+
+            optimized = media_file.optimized_path
+            if optimized.exists():
+                if optimized.stat().st_mtime_ns > source_mtime_ns:
+                    log.info(f"Already optimized: {optimized}")
+                    cleanup_temp_artifacts(media_file)
+                    self.store.remove_job(media_file)
+                    return True
+                log.info(f"Discarding outdated optimized file {optimized}")
+                optimized.unlink()
+
+            probe = probe_media_file(media_file.source)
+            if not probe.is_4k_or_higher:
+                log.info(f"Skipping non-4K file: {media_file.source} ({format_size(source_size_bytes)})")
                 self.store.remove_job(media_file)
                 return True
 
-            size_description = format_size(media_file.size_bytes)
-            if media_file.optimized_path.exists():
-                log.info(f"Already optimized: {media_file.optimized_path}")
-                for path in media_file.all_temp_paths:
-                    with contextlib.suppress(OSError):
-                        path.unlink(missing_ok=True)
-                self.store.remove_job(media_file)
-                return True
-
+            size_description = format_size(source_size_bytes)
             log.info(f"Optimizing file {media_file.source} ({size_description}) to {media_file.optimized_path}")
             started = True
             self.store.set_state(media_file, StartingState())
-            self.optimize_media_file(media_file)
+            self.optimize_media_file(media_file, probe, source_mtime_ns, source_size_bytes)
             success = True
             self.store.set_state(media_file, FinishedState())
             return True
+        except _SourceCancelled:
+            return False
+        except _SourceRequeued:
+            return False
         except Exception as e:
+            if self._source_is_missing(media_file):
+                self._cancel_missing_source(media_file)
+                return False
             log.exception(f"Failed to optimize {media_file.source}")
             self.store.fail_job(media_file, str(e))
             return False
         finally:
             if started:
-                cleanup_paths = (
-                    media_file.all_temp_paths
-                    if success
-                    else [
-                        media_file.local_copy_path,
-                        media_file.local_copy_temp_path,
-                        media_file.transcode_temp_path,
-                        media_file.optimized_pending_path,
-                    ]
-                )
-                for path in cleanup_paths:
-                    with contextlib.suppress(OSError):
-                        path.unlink(missing_ok=True)
+                cleanup_temp_artifacts(media_file, keep_transcode_finished=not success)
 
     def __process_thread(self) -> None:
         log.info("Starting process thread")

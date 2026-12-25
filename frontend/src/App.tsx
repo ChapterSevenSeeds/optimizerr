@@ -14,7 +14,7 @@ import {
 } from "@mantine/core";
 import { api, type JobContract, type StatsResponseContract } from "./api/client";
 import "./App.css";
-import { formatBytes, formatDuration, formatProgress } from "./format";
+import { formatDuration, formatProgress } from "./format";
 
 const POLL_INTERVAL_MS = 1000;
 
@@ -88,10 +88,6 @@ function CurrentJobCard({ current }: { current: JobContract | null }) {
           {current.source_path}
         </Text>
         <Text size="sm" c="dimmed">
-          Size
-        </Text>
-        <Text size="sm">{formatBytes(current.size_bytes)}</Text>
-        <Text size="sm" c="dimmed">
           Progress
         </Text>
         <Text size="sm">{formatProgress(progress)}</Text>
@@ -113,12 +109,7 @@ function JobListItem({ job }: { job: JobContract }) {
           <Text fw={600} size="sm">
             {job.display_name}
           </Text>
-          <Group gap="xs">
-            <StateBadge state={job.state} />
-            <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
-              {formatBytes(job.size_bytes)}
-            </Text>
-          </Group>
+          <StateBadge state={job.state} />
         </Group>
         <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
           {job.source_path}

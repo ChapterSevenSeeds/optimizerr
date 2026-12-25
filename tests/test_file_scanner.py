@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from pathlib import Path
 
@@ -168,3 +169,27 @@ def test_scan_once_retries_files_rejected_by_callback(tmp_path: Path) -> None:
     calls.clear()
     assert scanner.scan_once() == 0
     assert calls == [busy]
+
+
+def test_scan_once_uses_only_path_and_mtime_for_cache(tmp_path: Path) -> None:
+    library = tmp_path / "Movies"
+    movie = write_video(library / "Movie.mkv", b"first")
+    calls: list[Path] = []
+
+    def on_file(media: MediaSourceInfo) -> bool:
+        calls.append(media.source)
+        return True
+
+    scanner = VideoFileScanner([library], 60, on_file)
+    assert scanner.scan_once() == 1
+    assert calls == [movie]
+
+    original_stat = movie.stat()
+    movie.write_bytes(b"different size")
+    os.utime(movie, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    assert scanner.scan_once() == 0
+    assert calls == [movie]
+
+    os.utime(movie, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 1_000_000))
+    assert scanner.scan_once() == 1
+    assert calls == [movie, movie]

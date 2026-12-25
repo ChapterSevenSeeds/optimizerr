@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -68,11 +69,15 @@ def test_media_probe_properties(
     video_4k_hdr: Path,
     video_1080p: Path,
 ) -> None:
-    sdr = app.add_source(video_4k_sdr, "SDR.mkv")
-    hdr = app.add_source(video_4k_hdr, "HDR.mkv")
-    non_4k = app.add_source(video_1080p, "Short.mp4")
+    sdr_source = app.add_source(video_4k_sdr, "SDR.mkv")
+    hdr_source = app.add_source(video_4k_hdr, "HDR.mkv")
+    non_4k_source = app.add_source(video_1080p, "Short.mp4")
 
-    assert sdr.size_bytes == video_4k_sdr.stat().st_size
+    sdr = probe_media_file(sdr_source.source)
+    hdr = probe_media_file(hdr_source.source)
+    non_4k = probe_media_file(non_4k_source.source)
+
+    assert sdr_source.source.stat().st_size == video_4k_sdr.stat().st_size
     assert sdr.is_4k_or_higher
     assert not sdr.is_hdr
     assert sdr.duration_seconds == pytest.approx(1.0, abs=0.2)
@@ -85,15 +90,8 @@ def test_media_probe_properties(
     assert not non_4k.is_hdr
 
 
-def test_probe_media_file_captures_probe_errors(app: AppHarness) -> None:
+def test_probe_media_file_raises_on_invalid_media(app: AppHarness) -> None:
     source = app.write_bytes_at(app.library / "Broken.mp4", b"not a video")
 
-    info = probe_media_file(app.library, source)
-
-    assert info.source == source
-    assert info.size_bytes == len(b"not a video")
-    assert info.source_version == (source.stat().st_mtime_ns, len(b"not a video"))
-    assert info.probe_error is not None
-    assert not info.is_4k_or_higher
-    assert not info.is_hdr
-    assert info.duration_seconds == 0.0
+    with pytest.raises(subprocess.CalledProcessError):
+        probe_media_file(source)

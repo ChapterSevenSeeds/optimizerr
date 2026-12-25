@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-import time
+from pathlib import Path
 
 import pytest
 
@@ -100,22 +100,32 @@ def test_ffmpeg_progress_parser_supports_out_time_timestamp() -> None:
     assert updates[-1] == (100.0, 100.0, 0.0)
 
 
-def test_run_streaming_command_delivers_lines_before_process_exit() -> None:
-    script = "import time; print('first', flush=True); time.sleep(0.5); print('second', flush=True)"
+def test_run_streaming_command_delivers_lines_before_process_exit(tmp_path: Path) -> None:
+    ack_path = tmp_path / "first-line-seen"
+    script = "\n".join(
+        [
+            "import pathlib, sys, time",
+            "ack = pathlib.Path(sys.argv[1])",
+            "print('first', flush=True)",
+            "deadline = time.monotonic() + 10",
+            "while not ack.exists():",
+            "    if time.monotonic() >= deadline:",
+            "        raise SystemExit('timed out waiting for first-line acknowledgement')",
+            "    time.sleep(0.01)",
+            "print('second', flush=True)",
+        ]
+    )
     lines: list[str] = []
-    arrival_times: list[float] = []
-    started = time.monotonic()
 
     def on_line(line: str) -> None:
         lines.append(line)
-        arrival_times.append(time.monotonic() - started)
+        if line == "first":
+            ack_path.write_text("ack", encoding="utf-8")
 
-    result = run_streaming_command([sys.executable, "-c", script], on_line)
+    result = run_streaming_command([sys.executable, "-c", script, str(ack_path)], on_line)
 
-    assert result.returncode == 0
+    assert result.returncode == 0, result.stderr
     assert lines == ["first", "second"]
-    assert arrival_times[0] < 0.35
-    assert arrival_times[1] >= 0.45
 
 
 def test_ffmpeg_progress_preserves_time_when_duration_is_unknown() -> None:

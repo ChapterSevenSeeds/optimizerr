@@ -18,7 +18,6 @@ class ProgressContract(TypedDict):
 class JobBaseContract(TypedDict):
     source_path: str
     display_name: str
-    size_bytes: int
     processing_tries: int
 
 
