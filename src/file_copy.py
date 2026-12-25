@@ -40,4 +40,9 @@ def copy_with_progress(
             eta_seconds = compute_eta(float(copied_bytes), float(total_bytes), elapsed)
             on_progress(float(copied_bytes), float(total_bytes), eta_seconds)
 
-    on_progress(float(total_bytes), float(total_bytes), 0.0)
+    if copied_bytes != total_bytes:
+        raise OSError(
+            f"Source size changed during copy of {source}: "
+            f"expected {total_bytes} bytes, copied {copied_bytes} bytes"
+        )
+    on_progress(float(copied_bytes), float(total_bytes), 0.0)

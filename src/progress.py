@@ -51,6 +51,9 @@ def run_streaming_command(
     try:
         for line in _iter_output_lines(stdout):
             on_line(line)
+    except BaseException:
+        process.kill()
+        raise
     finally:
         returncode = process.wait()
         stderr_thread.join(timeout=5)
