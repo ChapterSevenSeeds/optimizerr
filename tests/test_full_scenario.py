@@ -15,7 +15,7 @@ from config import settings
 from jobs import JobStore
 from media import MediaSourceInfo
 from stats import StatsResponseContract
-from tests.harness import AppHarness, assert_optimized_output
+from tests.harness import AppHarness, assert_optimized_output, make_source_info
 
 
 def test_full_optimizer_scenario(
@@ -40,7 +40,7 @@ def test_full_optimizer_scenario(
     reusable_expected = prepared_transcode.read_bytes()
 
     broken_source = app.write_bytes_at(app.library / "Broken" / "Broken.mp4", b"not a video")
-    broken = MediaSourceInfo(library=app.library, source=broken_source)
+    broken = make_source_info(app.library, broken_source, probe_error="not a video")
 
     state_history: list[tuple[str, str]] = []
     store = JobStore(
@@ -48,8 +48,8 @@ def test_full_optimizer_scenario(
         retry_delay_seconds=3600,
     )
 
-    def enqueue_scanned_file(library: Path, path: Path) -> None:
-        store.enqueue(MediaSourceInfo(library=library, source=path))
+    def enqueue_scanned_file(media_file: MediaSourceInfo) -> bool:
+        return store.enqueue(media_file)
 
     scanner = VideoFileScanner([app.library], 60, enqueue_scanned_file)
     processor = JobProcessor(store, settings.copy_bwlimit_kbps)

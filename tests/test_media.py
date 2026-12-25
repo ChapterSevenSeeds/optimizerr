@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from media import MediaSourceInfo
-from tests.harness import AppHarness
+from media import probe_media_file
+from tests.harness import AppHarness, make_source_info
 
 
 def test_media_paths_for_nested_source(app: AppHarness) -> None:
     source = app.write_bytes_at(app.library / "Action" / "Movie.mkv", b"content")
-    info = MediaSourceInfo(library=app.library, source=source)
+    info = make_source_info(app.library, source)
 
     folder_stub = Path("Movies") / "Action"
     local_base = app.temp_root / "optimizerr" / folder_stub
@@ -34,7 +34,7 @@ def test_media_paths_for_nested_source(app: AppHarness) -> None:
 
 def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> None:
     root_source = app.write_bytes_at(app.library / "Root.mkv", b"content")
-    root_info = MediaSourceInfo(library=app.library, source=root_source)
+    root_info = make_source_info(app.library, root_source)
     assert root_info.source_folder_stub == Path("Movies")
     assert root_info.optimized_path == (app.output_dir / "Movies" / "Root - 1080p.mp4").resolve()
     assert root_info.local_copy_path == (app.temp_root / "optimizerr" / "Movies" / "Root.mkv").resolve()
@@ -43,7 +43,7 @@ def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> Non
         app.library / "Dots" / "Movie.2024.1080p.mkv",
         b"content",
     )
-    dotted_info = MediaSourceInfo(library=app.library, source=dotted_source)
+    dotted_info = make_source_info(app.library, dotted_source)
     assert dotted_info.optimized_path.name == "Movie.2024.1080p - 1080p.mp4"
     assert dotted_info.local_copy_path.name == "Movie.2024.1080p.mkv"
     assert dotted_info.transcode_temp_path.name == "Movie.2024.1080p.mkv.transcoding"
@@ -53,8 +53,8 @@ def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> Non
 def test_media_temp_paths_do_not_collide_for_same_stem(app: AppHarness) -> None:
     mkv = app.write_bytes_at(app.library / "Movie.mkv", b"mkv")
     mp4 = app.write_bytes_at(app.library / "Movie.mp4", b"mp4")
-    mkv_info = MediaSourceInfo(library=app.library, source=mkv)
-    mp4_info = MediaSourceInfo(library=app.library, source=mp4)
+    mkv_info = make_source_info(app.library, mkv)
+    mp4_info = make_source_info(app.library, mp4)
 
     assert mkv_info.local_copy_path != mp4_info.local_copy_path
     assert mkv_info.local_copy_temp_path != mp4_info.local_copy_temp_path
@@ -83,3 +83,17 @@ def test_media_probe_properties(
 
     assert not non_4k.is_4k_or_higher
     assert not non_4k.is_hdr
+
+
+def test_probe_media_file_captures_probe_errors(app: AppHarness) -> None:
+    source = app.write_bytes_at(app.library / "Broken.mp4", b"not a video")
+
+    info = probe_media_file(app.library, source)
+
+    assert info.source == source
+    assert info.size_bytes == len(b"not a video")
+    assert info.source_version == (source.stat().st_mtime_ns, len(b"not a video"))
+    assert info.probe_error is not None
+    assert not info.is_4k_or_higher
+    assert not info.is_hdr
+    assert info.duration_seconds == 0.0

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from file_scanner import VideoFileScanner
+from media import MediaSourceInfo
 
 
 def write_video(path: Path, content: bytes = b"video") -> Path:
@@ -22,15 +23,15 @@ def test_scanner_validates_constructor_inputs(tmp_path: Path) -> None:
     loose_file.write_bytes(b"x")
 
     with pytest.raises(ValueError, match="sources list cannot be empty"):
-        VideoFileScanner([], 60, lambda _library, _path: None)
+        VideoFileScanner([], 60, lambda _media: True)
     with pytest.raises(ValueError, match="rescan_interval_seconds must be positive"):
-        VideoFileScanner([library], 0, lambda _library, _path: None)
+        VideoFileScanner([library], 0, lambda _media: True)
     with pytest.raises(ValueError, match="Directory is not absolute"):
-        VideoFileScanner([Path("relative-library")], 60, lambda _library, _path: None)
+        VideoFileScanner([Path("relative-library")], 60, lambda _media: True)
     with pytest.raises(ValueError, match="Directory does not exist"):
-        VideoFileScanner([tmp_path / "missing"], 60, lambda _library, _path: None)
+        VideoFileScanner([tmp_path / "missing"], 60, lambda _media: True)
     with pytest.raises(ValueError, match="Path is not a directory"):
-        VideoFileScanner([loose_file], 60, lambda _library, _path: None)
+        VideoFileScanner([loose_file], 60, lambda _media: True)
 
 
 def test_scan_once_detects_new_modified_and_recreated_videos(tmp_path: Path) -> None:
@@ -43,8 +44,9 @@ def test_scan_once_detects_new_modified_and_recreated_videos(tmp_path: Path) -> 
     callbacks: list[tuple[Path, Path]] = []
     scan_completed = 0
 
-    def on_file(source: Path, path: Path) -> None:
-        callbacks.append((source, path))
+    def on_file(media: MediaSourceInfo) -> bool:
+        callbacks.append((media.library, media.source))
+        return True
 
     def on_scan_complete() -> None:
         nonlocal scan_completed
@@ -88,10 +90,11 @@ def test_scan_once_isolates_callback_failures(tmp_path: Path) -> None:
     bad = write_video(library / "Bad.mkv")
     calls: list[Path] = []
 
-    def on_file(_source: Path, path: Path) -> None:
-        calls.append(path)
-        if path == bad:
+    def on_file(media: MediaSourceInfo) -> bool:
+        calls.append(media.source)
+        if media.source == bad:
             raise RuntimeError("enqueue failed")
+        return True
 
     scanner = VideoFileScanner([library], 60, on_file)
 
@@ -114,7 +117,7 @@ def test_scan_complete_callback_errors_do_not_break_caching(
     def failing_scan_complete() -> None:
         raise RuntimeError("complete hook failed")
 
-    scanner = VideoFileScanner([library], 60, lambda _source, _path: None, failing_scan_complete)
+    scanner = VideoFileScanner([library], 60, lambda _media: True, failing_scan_complete)
 
     with caplog.at_level(logging.ERROR):
         assert scanner.scan_once() == 1
@@ -130,9 +133,10 @@ def test_background_scanner_discovers_files_and_stops(tmp_path: Path) -> None:
     discovered = threading.Event()
     callbacks: list[tuple[Path, Path]] = []
 
-    def on_file(source: Path, path: Path) -> None:
-        callbacks.append((source, path))
+    def on_file(media: MediaSourceInfo) -> bool:
+        callbacks.append((media.library, media.source))
         discovered.set()
+        return True
 
     scanner = VideoFileScanner([library], 60, on_file)
     scanner.start()
@@ -144,3 +148,23 @@ def test_background_scanner_discovers_files_and_stops(tmp_path: Path) -> None:
         scanner.stop()
 
     assert not scanner.is_alive()
+
+
+def test_scan_once_retries_files_rejected_by_callback(tmp_path: Path) -> None:
+    library = tmp_path / "Movies"
+    busy = write_video(library / "Busy.mkv")
+    ready = write_video(library / "Ready.mkv")
+    calls: list[Path] = []
+
+    def on_file(media: MediaSourceInfo) -> bool:
+        calls.append(media.source)
+        return media.source != busy
+
+    scanner = VideoFileScanner([library], 60, on_file)
+
+    assert scanner.scan_once() == 1
+    assert set(calls) == {busy, ready}
+
+    calls.clear()
+    assert scanner.scan_once() == 0
+    assert calls == [busy]

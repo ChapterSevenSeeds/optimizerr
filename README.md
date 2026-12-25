@@ -41,6 +41,8 @@ cd ..
 python3 frontend/mock_server.py
 ```
 
+The mock server accepts `--initial-jobs`, `--new-job-interval`, `--min-step-seconds`, and `--max-step-seconds` to control the simulated queue and job step durations.
+
 Frontend types are generated from `frontend/openapi.json` with `npm run generate-api`; see `frontend/README.md` for details.
 
 ## Tests

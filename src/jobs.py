@@ -12,17 +12,10 @@ from typing import Literal
 
 from media import MediaSourceInfo
 from stats import (
-    CopyLocalJobContract,
-    CopyRemoteJobContract,
-    FailedJobContract,
-    FfmpegJobContract,
-    FinishedJobContract,
     JobBaseContract,
     JobContract,
     ProgressContract,
     ProgressUnit,
-    QueuedJobContract,
-    StartingJobContract,
     StatsResponseContract,
 )
 
@@ -84,6 +77,8 @@ type ProcessingState = (
     | FailedState
 )
 
+ACTIVE_STATES = (StartingState, CopyLocalState, FfmpegState, CopyRemoteState)
+
 
 def progress_contract(
     unit: ProgressUnit,
@@ -112,7 +107,6 @@ def progress_contract(
 @dataclass
 class Job:
     media: MediaSourceInfo
-    size_bytes: int
     state: ProcessingState = field(default_factory=QueuedState)
     processing_tries: int = 0
     retry_at: float = 0.0
@@ -122,7 +116,7 @@ class Job:
         base: JobBaseContract = {
             "source_path": str(self.media.source),
             "display_name": self.media.source.name,
-            "size_bytes": self.size_bytes,
+            "size_bytes": self.media.size_bytes,
             "processing_tries": self.processing_tries,
         }
         state = self.state
@@ -191,21 +185,53 @@ class JobStore:
         except Exception:
             log.exception(f"Error in job update callback for {media_file.source}")
 
+    def _invalidate_intermediates(
+        self,
+        media_file: MediaSourceInfo,
+        include_optimized: bool = False,
+    ) -> None:
+        paths = [*media_file.all_temp_paths, media_file.optimized_path] if include_optimized else media_file.all_temp_paths
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                log.warning(f"Failed to remove outdated file {path}: {e}")
+
+    def is_busy(self, source: Path) -> bool:
+        with self._condition:
+            job = self._jobs.get(source)
+            return job is not None and (job.claimed or isinstance(job.state, ACTIVE_STATES))
+
     def enqueue(self, media_file: MediaSourceInfo) -> bool:
         with self._condition:
-            if media_file.source in self._jobs:
-                return False
-            try:
-                size_bytes = media_file.size_bytes
-            except OSError as e:
-                log.warning(f"Failed to stat {media_file.source}: {e}")
-                size_bytes = 0
-            job = Job(media=media_file, size_bytes=size_bytes)
-            self._jobs[media_file.source] = job
-            self._revision += 1
-            self._condition.notify_all()
+            existing = self._jobs.get(media_file.source)
+            if existing is None:
+                # We haven't seen this file yet.
+                self._jobs[media_file.source] = Job(media=media_file)
+                self._revision += 1
+                self._condition.notify_all()
+            else:
+                if existing.media.source_version == media_file.source_version:
+                    # The source version hasn't changed, so we don't need to enqueue it again.
+                    return False
 
-        self._notify(media_file, job.state)
+                if existing.claimed or isinstance(existing.state, ACTIVE_STATES):
+                    # This job is currently in progress. We will ignore it now and try to add it again on the next go around.
+                    return False
+
+                # If we get here, then a file was found that belongs to a job we've seen before, but it is different than what is stored in the job.
+                # We need to go clean up any intermediates related to the old media before updating the job.
+                was_finished = isinstance(existing.state, FinishedState)
+                old_media = existing.media
+                existing.media = media_file
+                existing.state = QueuedState()
+                existing.retry_at = 0.0
+                existing.claimed = False
+                self._invalidate_intermediates(old_media, include_optimized=was_finished)
+                self._revision += 1
+                self._condition.notify_all()
+
+        self._notify(media_file, QueuedState())
         return True
 
     def remove_job(self, media_file: MediaSourceInfo) -> None:

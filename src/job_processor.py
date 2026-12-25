@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import subprocess
 import threading
 
 import humanize
@@ -148,9 +147,8 @@ class JobProcessor:
 
         optimized_pending.parent.mkdir(parents=True, exist_ok=True)
         expected_size = transcode_finished.stat().st_size
-        pending_exists = optimized_pending.exists()
 
-        if pending_exists and optimized_pending.stat().st_size == expected_size:
+        if optimized_pending.exists() and optimized_pending.stat().st_size == expected_size:
             log.info(f"Reusing completed pending copy {optimized_pending}")
             self.store.set_state(
                 media_file,
@@ -211,6 +209,8 @@ class JobProcessor:
         started = False
         success = False
         try:
+            if media_file.probe_error is not None:
+                raise RuntimeError(f"Failed to probe {media_file.source}: {media_file.probe_error}")
             if not media_file.is_4k_or_higher:
                 log.info(f"Skipping non-4K file: {media_file.source} ({format_size(media_file.size_bytes)})")
                 self.store.remove_job(media_file)

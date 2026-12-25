@@ -20,12 +20,12 @@ from jobs import (
 )
 from media import MediaSourceInfo
 from stats import StatsResponseContract
-from tests.harness import AppHarness
+from tests.harness import AppHarness, make_source_info
 
 
 def make_media(app: AppHarness, name: str = "Movie.mkv", content: bytes = b"content") -> MediaSourceInfo:
     source = app.write_bytes_at(app.library / name, content)
-    return MediaSourceInfo(library=app.library, source=source)
+    return make_source_info(app.library, source)
 
 
 def test_progress_contract_rounds_values_and_handles_missing_eta() -> None:
@@ -79,14 +79,14 @@ def test_job_to_contract_serializes_discriminated_states(
     expected_extra: dict[str, object],
 ) -> None:
     media = make_media(app, "Movie.mkv", b"12345")
-    job = Job(media=media, size_bytes=123, state=state, processing_tries=2)
+    job = Job(media=media, state=state, processing_tries=2)
 
     contract = job.to_contract()
 
     expected: dict[str, object] = {
         "source_path": str(media.source),
         "display_name": "Movie.mkv",
-        "size_bytes": 123,
+        "size_bytes": media.size_bytes,
         "processing_tries": 2,
         "state": state.state,
         **expected_extra,
@@ -188,3 +188,97 @@ def test_store_retries_failed_jobs_after_delay(app: AppHarness) -> None:
     retried = store.next_media(timeout=1.0)
     assert retried is media
     assert store.snapshot()["jobs"][0]["processing_tries"] == 2
+
+
+def test_store_refreshes_queued_job_when_source_changes(app: AppHarness) -> None:
+    old_media = make_media(app, "Movie.mkv", b"old")
+    store = JobStore()
+    assert store.enqueue(old_media)
+    stale_transcode = app.write_bytes_at(old_media.transcode_finished_path, b"old transcode")
+
+    new_source = app.write_bytes_at(app.library / "Movie.mkv", b"new content longer")
+    new_media = make_source_info(app.library, new_source)
+
+    assert store.enqueue(new_media) is True
+    job = store.snapshot()["jobs"][0]
+    assert job["state"] == "queued"
+    assert job["size_bytes"] == len(b"new content longer")
+    assert not stale_transcode.exists()
+    assert store.next_media(timeout=0) is new_media
+
+
+def test_store_refreshes_failed_job_and_discards_old_transcode(app: AppHarness) -> None:
+    old_media = make_media(app, "Movie.mkv", b"old")
+    store = JobStore()
+    store.enqueue(old_media)
+    claimed = store.next_media(timeout=0)
+    assert claimed is old_media
+    store.fail_job(old_media, "boom")
+    assert store.snapshot()["jobs"][0]["state"] == "failed"
+    stale_transcode = app.write_bytes_at(old_media.transcode_finished_path, b"old transcode")
+
+    new_source = app.write_bytes_at(app.library / "Movie.mkv", b"new content longer")
+    new_media = make_source_info(app.library, new_source)
+
+    assert store.enqueue(new_media) is True
+    job = store.snapshot()["jobs"][0]
+    assert job["state"] == "queued"
+    assert job["size_bytes"] == len(b"new content longer")
+    assert not stale_transcode.exists()
+    assert store.next_media(timeout=0) is new_media
+
+
+def test_store_defers_changed_source_during_active_work_until_next_scan(app: AppHarness) -> None:
+    old_media = make_media(app, "Movie.mkv", b"old")
+    store = JobStore()
+    store.enqueue(old_media)
+    claimed = store.next_media(timeout=0)
+    assert claimed is old_media
+    store.set_state(old_media, StartingState())
+    local_copy = app.write_bytes_at(old_media.local_copy_path, b"old local")
+    old_output = app.write_bytes_at(old_media.optimized_path, b"old output")
+
+    new_source = app.write_bytes_at(app.library / "Movie.mkv", b"new content longer")
+    new_media = make_source_info(app.library, new_source)
+
+    assert store.enqueue(new_media) is False
+    assert store.is_busy(old_media.source)
+    active_job = store.snapshot()["jobs"][0]
+    assert active_job["state"] == "starting"
+    assert active_job["size_bytes"] == len(b"old")
+    assert local_copy.exists()
+    assert old_output.exists()
+
+    store.set_state(old_media, FinishedState())
+    assert not store.is_busy(old_media.source)
+
+    # The next scan re-emits the changed source, which refreshes the finished job.
+    assert store.enqueue(new_media) is True
+    queued_job = store.snapshot()["jobs"][0]
+    assert queued_job["state"] == "queued"
+    assert queued_job["size_bytes"] == len(b"new content longer")
+    assert not local_copy.exists()
+    assert not old_output.exists()
+    assert store.next_media(timeout=0) is new_media
+
+
+def test_store_refreshes_failed_source_on_next_scan_after_active_failure(app: AppHarness) -> None:
+    old_media = make_media(app, "Movie.mkv", b"old")
+    store = JobStore()
+    store.enqueue(old_media)
+    claimed = store.next_media(timeout=0)
+    assert claimed is old_media
+    store.set_state(old_media, StartingState())
+    stale_transcode = app.write_bytes_at(old_media.transcode_finished_path, b"old transcode")
+
+    new_source = app.write_bytes_at(app.library / "Movie.mkv", b"new content longer")
+    new_media = make_source_info(app.library, new_source)
+    assert store.enqueue(new_media) is False
+
+    store.fail_job(old_media, "old version failed")
+    assert store.enqueue(new_media) is True
+    job = store.snapshot()["jobs"][0]
+    assert job["state"] == "queued"
+    assert job["size_bytes"] == len(b"new content longer")
+    assert not stale_transcode.exists()
+    assert store.next_media(timeout=0) is new_media

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from media import MediaSourceInfo, probe_media_file
+
 log = logging.getLogger(__name__)
 
 
@@ -20,7 +22,7 @@ class VideoFileScanner:
         self,
         sources: list[Path],
         rescan_interval_seconds: int,
-        callback: Callable[[Path, Path], None],
+        callback: Callable[[MediaSourceInfo], bool],
         on_scan_complete: Callable[[], None] | None = None,
     ):
         if not sources:
@@ -88,9 +90,13 @@ class VideoFileScanner:
 
                     log.info(f"Adding new video file to cache: {path}")
                     try:
-                        self.callback(source, path)
+                        media_file = probe_media_file(source, path)
+                        accepted = self.callback(media_file)
                     except Exception:
                         log.exception(f"Error handling video file: {path}")
+                        continue
+                    if not accepted:
+                        log.info(f"Video file not accepted yet; will retry on next scan: {path}")
                         continue
                     self._file_cache.add(cache_item)
                     next_cache.add(cache_item)

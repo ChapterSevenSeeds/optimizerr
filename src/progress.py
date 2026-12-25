@@ -13,22 +13,11 @@ _FFMPEG_SPEED_RE = re.compile(r"^([\d.]+)x$")
 
 
 def _iter_output_lines(stream: IO[str]) -> Iterator[str]:
-    buffer = ""
-    while True:
-        chunk = stream.read(4096)
-        if not chunk:
-            break
-        buffer += chunk
-        parts = re.split(r"[\r\n]", buffer)
-        buffer = parts.pop()
-        for part in parts:
+    for raw_line in stream:
+        for part in re.split(r"[\r\n]", raw_line):
             line = part.strip()
             if line:
                 yield line
-
-    remaining = buffer.strip()
-    if remaining:
-        yield remaining
 
 
 def run_streaming_command(
@@ -108,6 +97,10 @@ def run_ffmpeg_with_progress(
     speed: float | None = None
 
     def emit_progress() -> None:
+        if duration_seconds <= 0:
+            on_progress(out_time_seconds, duration_seconds, None)
+            return
+
         remaining = max(duration_seconds - out_time_seconds, 0.0)
         if remaining <= 0:
             on_progress(duration_seconds, duration_seconds, 0.0)
@@ -145,7 +138,10 @@ def run_ffmpeg_with_progress(
                 speed = float(match.group(1))
         elif key == "progress":
             if value == "end":
-                on_progress(duration_seconds, duration_seconds, 0.0)
+                if duration_seconds > 0:
+                    on_progress(duration_seconds, duration_seconds, 0.0)
+                else:
+                    on_progress(out_time_seconds, duration_seconds, None)
             else:
                 emit_progress()
 

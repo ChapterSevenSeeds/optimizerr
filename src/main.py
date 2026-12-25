@@ -49,11 +49,8 @@ def main() -> None:
 
     def handle_job_update(media_file: MediaSourceInfo, state: ProcessingState) -> None:
         if isinstance(state, StartingState):
-            try:
-                size_bytes = media_file.size_bytes
-                size_description = f"{humanize.naturalsize(size_bytes, binary=True)} ({size_bytes} bytes)"
-            except OSError:
-                size_description = "unknown size"
+            size_bytes = media_file.size_bytes
+            size_description = f"{humanize.naturalsize(size_bytes, binary=True)} ({size_bytes} bytes)"
             send_notification(
                 "Optimization started",
                 f"Started optimizing {media_file.source} ({size_description}) to {media_file.optimized_path}",
@@ -74,10 +71,13 @@ def main() -> None:
         retry_delay_seconds=float(settings.scan_interval_seconds),
     )
 
-    def handle_scanned_file(library: Path, path: Path) -> None:
-        media_file = MediaSourceInfo(library=library, source=path)
-        expected_files.add(media_file.optimized_path)
-        store.enqueue(media_file)
+    def handle_scanned_file(media_file: MediaSourceInfo) -> bool:
+        if first_scan:
+            expected_files.add(media_file.optimized_path)
+        if store.enqueue(media_file):
+            return True
+        # If the job is busy, leave this version uncached so the next scan re-emits it.
+        return not store.is_busy(media_file.source)
 
     def handle_scan_complete() -> None:
         nonlocal first_scan
@@ -120,11 +120,9 @@ def main() -> None:
     try:
         while True:
             if not scanner.is_alive():
-                log.error("Scanner thread stopped unexpectedly; shutting down")
-                break
+                raise RuntimeError("Scanner thread stopped unexpectedly")
             if not processor.is_alive():
-                log.error("Processor thread stopped unexpectedly; shutting down")
-                break
+                raise RuntimeError("Processor thread stopped unexpectedly")
             time.sleep(1.0)
     except KeyboardInterrupt:
         log.info("Shutting down")

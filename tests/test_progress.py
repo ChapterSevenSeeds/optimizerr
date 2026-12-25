@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 
 import pytest
 
@@ -97,3 +98,43 @@ def test_ffmpeg_progress_parser_supports_out_time_timestamp() -> None:
     assert updates[0][0] == 62.5
     assert updates[0][1] == 100.0
     assert updates[-1] == (100.0, 100.0, 0.0)
+
+
+def test_run_streaming_command_delivers_lines_before_process_exit() -> None:
+    script = "import time; print('first', flush=True); time.sleep(0.5); print('second', flush=True)"
+    lines: list[str] = []
+    arrival_times: list[float] = []
+    started = time.monotonic()
+
+    def on_line(line: str) -> None:
+        lines.append(line)
+        arrival_times.append(time.monotonic() - started)
+
+    result = run_streaming_command([sys.executable, "-c", script], on_line)
+
+    assert result.returncode == 0
+    assert lines == ["first", "second"]
+    assert arrival_times[0] < 0.35
+    assert arrival_times[1] >= 0.45
+
+
+def test_ffmpeg_progress_preserves_time_when_duration_is_unknown() -> None:
+    script = "\n".join(
+        [
+            "print('out_time_us=2000000')",
+            "print('speed=2x')",
+            "print('progress=continue')",
+            "print('out_time_us=5000000')",
+            "print('progress=end')",
+        ]
+    )
+    updates: list[tuple[float, float, float | None]] = []
+
+    result = run_ffmpeg_with_progress(
+        [sys.executable, "-c", script],
+        0.0,
+        lambda processed, total, eta: updates.append((processed, total, eta)),
+    )
+
+    assert result.returncode == 0
+    assert updates == [(2.0, 0.0, None), (5.0, 0.0, None)]

@@ -144,11 +144,11 @@ class AppHarness:
     temp_root: Path
 
     def add_source(self, video: Path, relative_path: str = "Movie.mkv") -> MediaSourceInfo:
-        from media import MediaSourceInfo
+        from media import probe_media_file
 
         destination = self.library / relative_path
         self.copy_file(video, destination)
-        return MediaSourceInfo(library=self.library, source=destination)
+        return probe_media_file(self.library, destination)
 
     @staticmethod
     def copy_file(source: Path, destination: Path) -> Path:
@@ -161,3 +161,27 @@ class AppHarness:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
+
+
+def make_source_info(
+    library: Path,
+    source: Path,
+    *,
+    duration_seconds: float = 0.0,
+    is_hdr: bool = False,
+    is_4k_or_higher: bool = False,
+    probe_error: str | None = None,
+) -> MediaSourceInfo:
+    from media import MediaSourceInfo
+
+    stat = source.stat()
+    return MediaSourceInfo(
+        library=library,
+        source=source,
+        size_bytes=stat.st_size,
+        modified_ns=stat.st_mtime_ns,
+        duration_seconds=duration_seconds,
+        is_hdr=is_hdr,
+        is_4k_or_higher=is_4k_or_higher,
+        probe_error=probe_error,
+    )

@@ -10,6 +10,31 @@
  * ---------------------------------------------------------------
  */
 
+export type ProgressUnit = "bytes" | "seconds";
+
+export type JobContract =
+  | ({
+      state: "copy_local";
+    } & CopyLocalJobContract)
+  | ({
+      state: "copy_remote";
+    } & CopyRemoteJobContract)
+  | ({
+      state: "failed";
+    } & FailedJobContract)
+  | ({
+      state: "ffmpeg";
+    } & FfmpegJobContract)
+  | ({
+      state: "finished";
+    } & FinishedJobContract)
+  | ({
+      state: "queued";
+    } & QueuedJobContract)
+  | ({
+      state: "starting";
+    } & StartingJobContract);
+
 /** CopyLocalJobContract */
 export interface CopyLocalJobContract {
   /** Display Name */
@@ -85,16 +110,6 @@ export interface FinishedJobContract {
   state: "finished";
 }
 
-/** JobContract */
-export type JobContract =
-  | QueuedJobContract
-  | StartingJobContract
-  | CopyLocalJobContract
-  | FfmpegJobContract
-  | CopyRemoteJobContract
-  | FinishedJobContract
-  | FailedJobContract;
-
 /** ProgressContract */
 export interface ProgressContract {
   /** Eta Seconds */
@@ -107,9 +122,6 @@ export interface ProgressContract {
   total: number;
   unit: ProgressUnit;
 }
-
-/** ProgressUnit */
-export type ProgressUnit = "bytes" | "seconds";
 
 /** QueuedJobContract */
 export interface QueuedJobContract {

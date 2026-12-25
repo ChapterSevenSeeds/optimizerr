@@ -9,10 +9,9 @@ from pydantic import TypeAdapter
 
 from http_stats import start_stats_server
 from jobs import CopyLocalState, JobStore
-from media import MediaSourceInfo
 from openapi import build_openapi_document
 from stats import StatsResponseContract
-from tests.harness import REPO_ROOT, AppHarness
+from tests.harness import REPO_ROOT, AppHarness, make_source_info
 
 
 def test_stats_server_serves_contract_frontend_and_openapi(
@@ -24,7 +23,7 @@ def test_stats_server_serves_contract_frontend_and_openapi(
     (frontend_dir / "index.html").write_text("<h1>Stats</h1>", encoding="utf-8")
 
     source = app.write_bytes_at(app.library / "Movie.mkv", b"x" * 100)
-    media = MediaSourceInfo(library=app.library, source=source)
+    media = make_source_info(app.library, source)
     store = JobStore()
     store.enqueue(media)
     store.set_state(media, CopyLocalState(25.0, 100.0, 5.0))
