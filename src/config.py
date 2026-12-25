@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -13,9 +14,10 @@ class Settings(BaseSettings):
     libraries: PathList
     output_dir: Path
     scan_interval_seconds: int = 300
-    rsync_bwlimit_kbps: int = 20000
-    max_jobs: int | None = None
+    copy_bwlimit_kbps: int = 20000
     notification_urls: NotificationUrlList = []
+    http_host: str = "0.0.0.0"
+    http_port: int = 8080
 
     @staticmethod
     def check_path(path: Path):
@@ -32,6 +34,18 @@ class Settings(BaseSettings):
     @classmethod
     def check_output_dir(cls, v: Path) -> Path:
         return cls.check_path(v)
+
+    def log_summary(self, log: logging.Logger) -> None:
+        log.info(f"Libraries: {', '.join(str(path) for path in self.libraries)}")
+        log.info(f"Output directory: {self.output_dir}")
+        log.info(f"Scan interval: {self.scan_interval_seconds} seconds")
+        log.info(f"Copy bandwidth limit: {self.copy_bwlimit_kbps} KiB/s")
+        if self.notification_urls:
+            log.info(f"Notification URLs: {len(self.notification_urls)} configured (values redacted)")
+        else:
+            log.info("Notification URLs: none")
+        log.info(f"HTTP stats host: {self.http_host}")
+        log.info(f"HTTP stats port: {self.http_port}")
 
 
 settings = Settings()  # type: ignore

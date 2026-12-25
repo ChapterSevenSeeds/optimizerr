@@ -47,15 +47,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install ffmpeg, rsync, and Python venv
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install ffmpeg and Python venv
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg rsync python3-venv
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-venv
 
       - name: Create virtual environment and install dependencies
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -r requirements-dev.txt
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Check generated API types
+        run: npm run api:check
+        working-directory: frontend
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: frontend
 
       - name: Run tests
         run: .venv/bin/python -m pytest -v

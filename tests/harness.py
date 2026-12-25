@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
@@ -143,14 +143,13 @@ class AppHarness:
     library: Path
     output_dir: Path
     temp_root: Path
-    config: ModuleType
-    media: ModuleType
-    main: ModuleType
 
     def add_source(self, video: Path, relative_path: str = "Movie.mkv") -> MediaSourceInfo:
+        from media import MediaSourceInfo
+
         destination = self.library / relative_path
         self.copy_file(video, destination)
-        return self.media.MediaSourceInfo(library=self.library, source=destination)
+        return MediaSourceInfo(library=self.library, source=destination)
 
     @staticmethod
     def copy_file(source: Path, destination: Path) -> Path:
@@ -163,3 +162,16 @@ class AppHarness:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
+
+
+def make_source_info(library: Path, source: Path) -> MediaSourceInfo:
+    from media import MediaSourceInfo
+
+    return MediaSourceInfo(library=library, source=source)
+
+
+def ensure_newer(path: Path, than: Path) -> None:
+    stat = path.stat()
+    reference_ns = than.stat().st_mtime_ns
+    if stat.st_mtime_ns <= reference_ns:
+        os.utime(path, ns=(stat.st_atime_ns, reference_ns + 1_000_000))

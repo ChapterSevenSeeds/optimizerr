@@ -1,0 +1,32 @@
+{
+  "generated_at": "2026-01-01T00:00:00+00:00",
+  "revision": 7,
+  "jobs": [
+    {
+      "source_path": "/media/movies/Example Movie (2025)/Example Movie.mkv",
+      "display_name": "Example Movie.mkv",
+      "state": "ffmpeg",
+      "progress": {
+        "unit": "seconds",
+        "processed": 32.5,
+        "total": 120.0,
+        "percent": 27.08,
+        "eta_seconds": 45.0
+      },
+      "processing_tries": 1
+    },
+    {
+      "source_path": "/media/movies/Another Movie (2024)/Another Movie.mkv",
+      "display_name": "Another Movie.mkv",
+      "state": "queued",
+      "processing_tries": 0
+    },
+    {
+      "source_path": "/media/movies/Short Film.mkv",
+      "display_name": "Short Film.mkv",
+      "state": "failed",
+      "error_string": "ffmpeg failed: exit status 1",
+      "processing_tries": 2
+    }
+  ]
+}

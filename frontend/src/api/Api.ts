@@ -1,0 +1,430 @@
+/* eslint-disable */
+/* tslint:disable */
+// @ts-nocheck
+/*
+ * ---------------------------------------------------------------
+ * ## THIS FILE WAS GENERATED VIA SWAGGER-TYPESCRIPT-API        ##
+ * ##                                                           ##
+ * ## AUTHOR: acacode                                           ##
+ * ## SOURCE: https://github.com/acacode/swagger-typescript-api ##
+ * ---------------------------------------------------------------
+ */
+
+export type ProgressUnit = "bytes" | "seconds";
+
+export type JobContract =
+  | ({
+      state: "copy_local";
+    } & CopyLocalJobContract)
+  | ({
+      state: "copy_remote";
+    } & CopyRemoteJobContract)
+  | ({
+      state: "failed";
+    } & FailedJobContract)
+  | ({
+      state: "ffmpeg";
+    } & FfmpegJobContract)
+  | ({
+      state: "finished";
+    } & FinishedJobContract)
+  | ({
+      state: "queued";
+    } & QueuedJobContract)
+  | ({
+      state: "starting";
+    } & StartingJobContract);
+
+/** CopyLocalJobContract */
+export interface CopyLocalJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  progress: ProgressContract;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "copy_local";
+}
+
+/** CopyRemoteJobContract */
+export interface CopyRemoteJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  progress: ProgressContract;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "copy_remote";
+}
+
+/** FailedJobContract */
+export interface FailedJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Error String */
+  error_string: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "failed";
+}
+
+/** FfmpegJobContract */
+export interface FfmpegJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  progress: ProgressContract;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "ffmpeg";
+}
+
+/** FinishedJobContract */
+export interface FinishedJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "finished";
+}
+
+/** ProgressContract */
+export interface ProgressContract {
+  /** Eta Seconds */
+  eta_seconds: number | null;
+  /** Percent */
+  percent: number | null;
+  /** Processed */
+  processed: number;
+  /** Total */
+  total: number;
+  unit: ProgressUnit;
+}
+
+/** QueuedJobContract */
+export interface QueuedJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "queued";
+}
+
+/** StartingJobContract */
+export interface StartingJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "starting";
+}
+
+/** StatsResponseContract */
+export interface StatsResponseContract {
+  /** Generated At */
+  generated_at: string;
+  /** Jobs */
+  jobs: JobContract[];
+  /** Revision */
+  revision: number;
+}
+
+export type GetStatsData = StatsResponseContract;
+
+export type QueryParamsType = Record<string | number, any>;
+export type ResponseFormat = keyof Omit<Body, "body" | "bodyUsed">;
+
+export interface FullRequestParams extends Omit<RequestInit, "body"> {
+  /** set parameter to `true` for call `securityWorker` for this request */
+  secure?: boolean;
+  /** request path */
+  path: string;
+  /** content type of request body */
+  type?: ContentType;
+  /** query params */
+  query?: QueryParamsType;
+  /** format of response (i.e. response.json() -> format: "json") */
+  format?: ResponseFormat;
+  /** request body */
+  body?: unknown;
+  /** base url */
+  baseUrl?: string;
+  /** request cancellation token */
+  cancelToken?: CancelToken;
+}
+
+export type RequestParams = Omit<
+  FullRequestParams,
+  "body" | "method" | "query" | "path"
+>;
+
+export interface ApiConfig<SecurityDataType = unknown> {
+  baseUrl?: string;
+  baseApiParams?: Omit<RequestParams, "baseUrl" | "cancelToken" | "signal">;
+  securityWorker?: (
+    securityData: SecurityDataType | null,
+  ) => Promise<RequestParams | void> | RequestParams | void;
+  customFetch?: typeof fetch;
+}
+
+export interface HttpResponse<D extends unknown, E extends unknown = unknown>
+  extends Response {
+  data: D;
+  error: E;
+}
+
+type CancelToken = Symbol | string | number;
+
+export type ContentType =
+  | "application/json"
+  | "application/vnd.api+json"
+  | "multipart/form-data"
+  | "application/x-www-form-urlencoded"
+  | "text/plain";
+
+export class HttpClient<SecurityDataType = unknown> {
+  public baseUrl: string = "";
+  private securityData: SecurityDataType | null = null;
+  private securityWorker?: ApiConfig<SecurityDataType>["securityWorker"];
+  private abortControllers = new Map<CancelToken, AbortController>();
+  private customFetch = (...fetchParams: Parameters<typeof fetch>) =>
+    fetch(...fetchParams);
+
+  private baseApiParams: RequestParams = {
+    credentials: "same-origin",
+    headers: {},
+    redirect: "follow",
+    referrerPolicy: "no-referrer",
+  };
+
+  constructor(apiConfig: ApiConfig<SecurityDataType> = {}) {
+    Object.assign(this, apiConfig);
+  }
+
+  public setSecurityData = (data: SecurityDataType | null) => {
+    this.securityData = data;
+  };
+
+  protected encodeQueryParam(key: string, value: any) {
+    const encodedKey = encodeURIComponent(key);
+    return `${encodedKey}=${encodeURIComponent(typeof value === "number" ? value : `${value}`)}`;
+  }
+
+  protected addQueryParam(query: QueryParamsType, key: string) {
+    return this.encodeQueryParam(key, query[key]);
+  }
+
+  protected addArrayQueryParam(query: QueryParamsType, key: string) {
+    const value = query[key];
+    return value.map((v: any) => this.encodeQueryParam(key, v)).join("&");
+  }
+
+  protected toQueryString(rawQuery?: QueryParamsType): string {
+    const query = rawQuery || {};
+    const keys = Object.keys(query).filter(
+      (key) => "undefined" !== typeof query[key],
+    );
+    return keys
+      .map((key) =>
+        Array.isArray(query[key])
+          ? this.addArrayQueryParam(query, key)
+          : this.addQueryParam(query, key),
+      )
+      .join("&");
+  }
+
+  protected addQueryParams(rawQuery?: QueryParamsType): string {
+    const queryString = this.toQueryString(rawQuery);
+    return queryString ? `?${queryString}` : "";
+  }
+
+  private contentFormatters: Record<ContentType, (input: any) => any> = {
+    ["application/json"]: (input: any) =>
+      input !== null && (typeof input === "object" || typeof input === "string")
+        ? JSON.stringify(input)
+        : input,
+    ["application/vnd.api+json"]: (input: any) =>
+      input !== null && (typeof input === "object" || typeof input === "string")
+        ? JSON.stringify(input)
+        : input,
+    ["text/plain"]: (input: any) =>
+      input !== null && typeof input !== "string"
+        ? JSON.stringify(input)
+        : input,
+    ["multipart/form-data"]: (input: any) => {
+      if (input instanceof FormData) {
+        return input;
+      }
+
+      return Object.keys(input || {}).reduce((formData, key) => {
+        const property = input[key];
+        formData.append(
+          key,
+          property instanceof Blob
+            ? property
+            : typeof property === "object" && property !== null
+              ? JSON.stringify(property)
+              : `${property}`,
+        );
+        return formData;
+      }, new FormData());
+    },
+    ["application/x-www-form-urlencoded"]: (input: any) =>
+      this.toQueryString(input),
+  };
+
+  protected mergeRequestParams(
+    params1: RequestParams,
+    params2?: RequestParams,
+  ): RequestParams {
+    return {
+      ...this.baseApiParams,
+      ...params1,
+      ...(params2 || {}),
+      headers: {
+        ...(this.baseApiParams.headers || {}),
+        ...(params1.headers || {}),
+        ...((params2 && params2.headers) || {}),
+      },
+    };
+  }
+
+  protected createAbortSignal = (
+    cancelToken: CancelToken,
+  ): AbortSignal | undefined => {
+    if (this.abortControllers.has(cancelToken)) {
+      const abortController = this.abortControllers.get(cancelToken);
+      if (abortController) {
+        return abortController.signal;
+      }
+      return void 0;
+    }
+
+    const abortController = new AbortController();
+    this.abortControllers.set(cancelToken, abortController);
+    return abortController.signal;
+  };
+
+  public abortRequest = (cancelToken: CancelToken) => {
+    const abortController = this.abortControllers.get(cancelToken);
+
+    if (abortController) {
+      abortController.abort();
+      this.abortControllers.delete(cancelToken);
+    }
+  };
+
+  public request = async <T = any, E = any>({
+    body,
+    secure,
+    path,
+    type,
+    query,
+    format,
+    baseUrl,
+    cancelToken,
+    ...params
+  }: FullRequestParams): Promise<HttpResponse<T, E>> => {
+    const secureParams =
+      ((typeof secure === "boolean" ? secure : this.baseApiParams.secure) &&
+        this.securityWorker &&
+        (await this.securityWorker(this.securityData))) ||
+      {};
+    const requestParams = this.mergeRequestParams(params, secureParams);
+    const queryString = query && this.toQueryString(query);
+    const payloadFormatter = this.contentFormatters[type || "application/json"];
+    const responseFormat = format || requestParams.format;
+
+    return this.customFetch(
+      `${baseUrl || this.baseUrl || ""}${path}${queryString ? `?${queryString}` : ""}`,
+      {
+        ...requestParams,
+        headers: {
+          ...(requestParams.headers || {}),
+          ...(type && type !== "multipart/form-data"
+            ? { "Content-Type": type }
+            : {}),
+        },
+        signal:
+          (cancelToken
+            ? this.createAbortSignal(cancelToken)
+            : requestParams.signal) || null,
+        body:
+          typeof body === "undefined" || body === null
+            ? null
+            : payloadFormatter(body),
+      },
+    ).then(async (response) => {
+      const r = response as HttpResponse<T, E>;
+      r.data = null as unknown as T;
+      r.error = null as unknown as E;
+
+      const responseToParse = responseFormat ? response.clone() : response;
+      const data = !responseFormat
+        ? r
+        : await responseToParse[responseFormat]()
+            .then((data) => {
+              if (r.ok) {
+                r.data = data;
+              } else {
+                r.error = data;
+              }
+              return r;
+            })
+            .catch((e) => {
+              r.error = e;
+              return r;
+            });
+
+      if (cancelToken) {
+        this.abortControllers.delete(cancelToken);
+      }
+
+      if (!response.ok) throw data;
+      return data;
+    });
+  };
+}
+
+/**
+ * @title Optimizerr Stats API
+ * @version 1.0.0
+ */
+export class OptimizerrApi<
+  SecurityDataType extends unknown,
+> extends HttpClient<SecurityDataType> {
+  api = {
+    /**
+     * No description
+     *
+     * @name GetStats
+     * @summary Get the current optimizer queue and job progress
+     * @request GET:/api/stats
+     */
+    getStats: (params: RequestParams = {}) =>
+      this.request<GetStatsData, any>({
+        path: `/api/stats`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+  };
+}
