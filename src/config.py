@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     rsync_bwlimit_kbps: int = 20000
     max_jobs: int | None = None
     notification_urls: NotificationUrlList = []
+    http_host: str = "0.0.0.0"
+    http_port: int = 8080
 
     @staticmethod
     def check_path(path: Path):

@@ -12,6 +12,20 @@ Converts 4K media to low-bitrate, universally compatible 1080p MP4 files for Ple
 | `rsync_bwlimit_kbps` | No | `20000` | Bandwidth limit for rsync transfers, in KiB/s. |
 | `max_jobs` | No | | If set, exit after processing this many media files. |
 | `notification_urls` | No | | Comma-separated Apprise notification URLs, e.g. `mailtos://user:password@example.com?to=you@example.com`. |
+| `http_host` | No | `0.0.0.0` | Host interface for the readonly HTTP stats UI/API. |
+| `http_port` | No | `8080` | Port for the readonly HTTP stats UI/API. |
+
+## HTTP stats
+
+The backend serves a readonly stats UI at `http://<host>:<http_port>/` and JSON data at `GET /api/stats`. It exposes the queued items, the current job (name, source path, size, state, progress, and ETA), and uses `rsync_local`, `ffmpeg`, and `rsync_remote` as job states.
+
+The frontend can be run independently with a mock backend:
+
+```sh
+python3 frontend/mock_server.py
+```
+
+The API contract is defined in `frontend/api-contract.d.ts` and mirrored by the backend types in `src/stats.py`.
 
 ## Tests
 
@@ -25,6 +39,6 @@ python3 -m venv .venv
 
 ## TODOs
 
-- [ ] HTTP stats support
+- [x] HTTP stats support
 - [ ] Plex library scan on optimize finish
 - [ ] Queue bumping support over HTTP

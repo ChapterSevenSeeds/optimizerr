@@ -16,8 +16,13 @@ class FFProbeStream(TypedDict, total=False):
     height: int
 
 
+class FFProbeFormat(TypedDict, total=False):
+    duration: str
+
+
 class FFProbeInfo(TypedDict):
     streams: list[FFProbeStream]
+    format: FFProbeFormat
 
 
 @dataclass
@@ -28,6 +33,10 @@ class MediaSourceInfo:
     @cached_property
     def library_name(self) -> str:
         return self.library.name
+
+    @cached_property
+    def size_bytes(self) -> int:
+        return self.source.stat().st_size
 
     @cached_property
     def source_folder_stub(self) -> Path:
@@ -74,13 +83,26 @@ class MediaSourceInfo:
     @cached_property
     def ffprobe_info(self) -> FFProbeInfo:
         result = subprocess.run(
-            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(self.source)],
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", str(self.source)],
             check=True,
             capture_output=True,
             text=True,
         )
         info: FFProbeInfo = json.loads(result.stdout)
         return info
+
+    @cached_property
+    def duration_seconds(self) -> float:
+        format_info = self.ffprobe_info.get("format")
+        if format_info is None:
+            return 0.0
+        raw_duration = format_info.get("duration")
+        if raw_duration is None:
+            return 0.0
+        try:
+            return float(raw_duration)
+        except ValueError:
+            return 0.0
 
     @cached_property
     def is_hdr(self) -> bool:

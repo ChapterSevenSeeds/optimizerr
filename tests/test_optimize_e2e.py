@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from stats import StatsTracker
 from tests.harness import SRC_DIR, AppHarness, assert_optimized_output
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ def test_skips_non_4k_video(app: AppHarness, video_1080p, caplog) -> None:
         app.main.process_job(info)
 
     assert "Skipping non-4K file" in caplog.text
+    assert str(info.size_bytes) in caplog.text
     assert not info.optimized_path.exists()
     assert not any(path.exists() for path in info.all_temp_paths)
 
@@ -89,13 +91,13 @@ def test_new_local_copy_uses_progress_without_network_checksum(
 ) -> None:
     info = app.add_source(video_4k_sdr, "Movie.mkv")
     commands: list[list[str]] = []
-    real_run = app.main.subprocess.run
+    real_run = app.main.run_rsync_with_progress
 
     def spy(command, *args, **kwargs):
         commands.append(command)
         return real_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(app.main.subprocess, "run", spy)
+    monkeypatch.setattr(app.main, "run_rsync_with_progress", spy)
 
     assert app.main.ensure_local_copy(info)
     assert "--info=progress2" in commands[0]
@@ -111,13 +113,13 @@ def test_local_copy_uses_temp_extension_until_rsync_completes(
     source_bytes = info.source.read_bytes()
     app.write_bytes_at(info.local_copy_temp_path, source_bytes[: max(1, len(source_bytes) // 2)])
     commands: list[list[str]] = []
-    real_run = app.main.subprocess.run
+    real_run = app.main.run_rsync_with_progress
 
     def spy(command, *args, **kwargs):
         commands.append(command)
         return real_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(app.main.subprocess, "run", spy)
+    monkeypatch.setattr(app.main, "run_rsync_with_progress", spy)
 
     assert app.main.ensure_local_copy(info)
     assert "--partial" not in commands[0]
@@ -136,13 +138,13 @@ def test_rsync_updates_stale_local_copy_without_checksum(
     source_bytes = info.source.read_bytes()
     app.write_bytes_at(info.local_copy_path, b"stale copy")
     commands: list[list[str]] = []
-    real_run = app.main.subprocess.run
+    real_run = app.main.run_rsync_with_progress
 
     def spy(command, *args, **kwargs):
         commands.append(command)
         return real_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(app.main.subprocess, "run", spy)
+    monkeypatch.setattr(app.main, "run_rsync_with_progress", spy)
 
     with caplog.at_level(logging.INFO, logger="rich"):
         assert app.main.ensure_local_copy(info)
@@ -151,6 +153,35 @@ def test_rsync_updates_stale_local_copy_without_checksum(
     assert "-c" not in commands[0]
     assert "--partial" not in commands[0]
     assert info.local_copy_path.read_bytes() == source_bytes
+
+
+def test_tracker_records_local_copy_and_transcode_progress(app: AppHarness, video_4k_sdr) -> None:
+    info = app.add_source(video_4k_sdr, "Movie.mkv")
+    tracker = StatsTracker()
+    tracker.start_job(info.source, info.size_bytes)
+
+    assert app.main.ensure_local_copy(info, tracker)
+    snapshot = tracker.snapshot()
+    current = snapshot["current"]
+    assert current is not None
+    assert current["state"] == "rsync_local"
+    assert current["progress"] == {
+        "unit": "bytes",
+        "processed": float(info.size_bytes),
+        "total": float(info.size_bytes),
+        "percent": 100.0,
+        "eta_seconds": 0.0,
+    }
+
+    assert app.main.transcode_media_file(info, tracker)
+    snapshot = tracker.snapshot()
+    current = snapshot["current"]
+    assert current is not None
+    assert current["state"] == "ffmpeg"
+    assert current["progress"] is not None
+    assert current["progress"]["unit"] == "seconds"
+    assert current["progress"]["percent"] == 100.0
+    assert current["progress"]["eta_seconds"] == 0.0
 
 
 def test_reuses_finished_transcode(
@@ -251,6 +282,8 @@ def test_cli_script_processes_library(tmp_path, video_4k_sdr) -> None:
             "scan_interval_seconds": "60",
             "rsync_bwlimit_kbps": "1000000",
             "notification_urls": "",
+            "http_host": "127.0.0.1",
+            "http_port": "0",
             "TMPDIR": str(temp_root),
             "NO_COLOR": "1",
         }
@@ -268,5 +301,9 @@ def test_cli_script_processes_library(tmp_path, video_4k_sdr) -> None:
     output = result.stdout + result.stderr
     assert "Reached max_jobs limit of 1; stopping" in output
     assert any("Optimizing file" in line and str(source) in line for line in output.splitlines())
+    assert str(video_4k_sdr.stat().st_size) in output
+    assert "to-chk=" not in output
+    assert "frame=" not in output
+    assert "progress=" not in output
     assert_optimized_output(output_dir / "Movies" / relative_path.parent / "Movie - 1080p.mp4")
     assert not any(path.is_file() for path in temp_root.rglob("*"))

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Optimizerr Stats</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <h1>Optimizerr</h1>
+      <p id="connection-status" class="muted">Connecting…</p>
+    </header>
+
+    <section class="card">
+      <h2>Current job</h2>
+      <p id="current-empty" class="empty">No job is currently processing.</p>
+      <div id="current-details" hidden>
+        <dl class="details">
+          <dt>File</dt>
+          <dd id="current-name"></dd>
+          <dt>Source</dt>
+          <dd id="current-source"></dd>
+          <dt>Size</dt>
+          <dd id="current-size"></dd>
+          <dt>State</dt>
+          <dd id="current-state"></dd>
+          <dt>Progress</dt>
+          <dd id="current-progress"></dd>
+          <dt>ETA</dt>
+          <dd id="current-eta"></dd>
+        </dl>
+        <div class="progress" aria-label="Current job progress">
+          <div id="progress-bar" class="progress-bar"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Queue <span id="queue-count" class="badge">0</span></h2>
+      <p id="queue-empty" class="empty">Queue is empty.</p>
+      <ul id="queue-list" class="queue-list"></ul>
+    </section>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
