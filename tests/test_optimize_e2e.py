@@ -49,14 +49,14 @@ def test_rsync_repairs_stale_local_copy(
     source_bytes = info.source.read_bytes()
     corrupted_bytes = bytearray(source_bytes)
     corrupted_bytes[len(corrupted_bytes) // 2] ^= 0xFF
-    local_copy = app.write_bytes_at(info.local_copy_finished_path, bytes(corrupted_bytes))
+    local_copy = app.write_bytes_at(info.local_copy_path, bytes(corrupted_bytes))
     shutil.copystat(info.source, local_copy)
 
     with caplog.at_level(logging.INFO, logger="rich"):
         assert app.main.ensure_local_copy(info)
 
     assert "Syncing" in caplog.text
-    assert info.local_copy_finished_path.read_bytes() == source_bytes
+    assert info.local_copy_path.read_bytes() == source_bytes
 
 
 def test_reuses_finished_transcode(
