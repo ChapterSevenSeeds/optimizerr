@@ -46,7 +46,7 @@ class MediaSourceInfo:
     @cached_property
     def local_copy_path(self) -> Path:
         """The path of the local copy of the source."""
-        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / f"{self.source.name}.{self.source.suffix}").resolve()
+        return (Path(tempfile.gettempdir()) / "optimizerr" / self.source_folder_stub / f"{self.source.name}{self.source.suffix}").resolve()
 
     @cached_property
     def transcode_temp_path(self) -> Path:
