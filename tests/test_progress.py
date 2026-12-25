@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 
+import pytest
+
 from progress import compute_eta, run_ffmpeg_with_progress, run_streaming_command
 
 
@@ -22,6 +24,30 @@ def test_run_streaming_command_streams_lines_and_captures_stderr() -> None:
     assert result.returncode == 3
     assert result.stdout == ""
     assert result.stderr == "error text"
+
+
+def test_run_ffmpeg_with_progress_returns_error_output_on_failure() -> None:
+    script = "import sys; print('out_time_us=1000000'); print('ffmpeg error', file=sys.stderr); sys.exit(2)"
+    updates: list[tuple[float, float, float | None]] = []
+
+    result = run_ffmpeg_with_progress(
+        [sys.executable, "-c", script],
+        10.0,
+        lambda processed, total, eta: updates.append((processed, total, eta)),
+    )
+
+    assert result.returncode == 2
+    assert "ffmpeg error" in result.stderr
+    assert updates == []
+
+
+def test_run_ffmpeg_with_progress_raises_when_command_is_missing() -> None:
+    with pytest.raises(FileNotFoundError):
+        run_ffmpeg_with_progress(
+            ["definitely-not-a-real-command"],
+            10.0,
+            lambda _processed, _total, _eta: None,
+        )
 
 
 def test_ffmpeg_progress_parser_reports_time_and_eta() -> None:
@@ -46,6 +72,7 @@ def test_ffmpeg_progress_parser_reports_time_and_eta() -> None:
     )
 
     assert result.returncode == 0
+    assert result.stderr == ""
     assert (1.0, 10.0, 4.5) in updates
     assert (5.0, 10.0, 2.5) in updates
     assert updates[-1] == (10.0, 10.0, 0.0)
