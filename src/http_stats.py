@@ -1,88 +1,85 @@
 from __future__ import annotations
 
-import json
-import mimetypes
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import time
 from pathlib import Path
-from typing import cast
-from urllib.parse import unquote, urlsplit
+from typing import Protocol
 
-from openapi import build_openapi_document
-from stats import StatsResponseContract, StatsTracker
+import uvicorn
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from stats import StatsResponseContract
 
 DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
-class StatsRequestHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        server = cast(StatsHTTPServer, self.server)
-        parsed = urlsplit(self.path)
-        if parsed.path == "/api/stats":
-            self._send_json(server.tracker.snapshot())
-            return
-        if parsed.path == "/openapi.json":
-            self._send_json(build_openapi_document())
-            return
-        self._send_static(server.frontend_dir, parsed.path)
-
-    def _send_json(self, payload: object) -> None:
-        body = json.dumps(payload).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _send_static(self, frontend_dir: Path, request_path: str) -> None:
-        relative_path = unquote(request_path.lstrip("/")) or "index.html"
-        candidate = (frontend_dir / relative_path).resolve()
-        if not candidate.is_relative_to(frontend_dir) or not candidate.is_file():
-            self.send_error(404)
-            return
-
-        body = candidate.read_bytes()
-        content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format: str, *args: object) -> None:
-        return
+class StatsStore(Protocol):
+    def snapshot(self) -> StatsResponseContract: ...
 
 
-class StatsHTTPServer(ThreadingHTTPServer):
-    def __init__(
-        self,
-        server_address: tuple[str, int],
-        tracker: StatsTracker,
-        frontend_dir: Path = DEFAULT_FRONTEND_DIR,
-    ) -> None:
-        self.tracker = tracker
-        self.frontend_dir = frontend_dir.resolve()
-        super().__init__(server_address, StatsRequestHandler)
+def create_app(
+    store: StatsStore | None = None,
+    frontend_dir: Path | None = DEFAULT_FRONTEND_DIR,
+) -> FastAPI:
+    app = FastAPI(title="Optimizerr Stats API", version="1.0.0")
+
+    @app.get(
+        "/api/stats",
+        operation_id="getStats",
+        summary="Get the current optimizer queue and job progress",
+        response_model=StatsResponseContract,
+    )
+    def get_stats() -> StatsResponseContract:
+        if store is None:
+            raise RuntimeError("Stats store is not configured")
+        return store.snapshot()
+
+    if frontend_dir is not None and frontend_dir.is_dir():
+        app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
+
+    return app
 
 
-def create_stats_server(
-    host: str,
-    port: int,
-    tracker: StatsTracker,
-    frontend_dir: Path = DEFAULT_FRONTEND_DIR,
-) -> StatsHTTPServer:
-    return StatsHTTPServer((host, port), tracker, frontend_dir)
+class StatsServer:
+    def __init__(self, server: uvicorn.Server, thread: threading.Thread, port: int) -> None:
+        self._server = server
+        self._thread = thread
+        self.port = port
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        self._thread.join()
 
 
 def start_stats_server(
     host: str,
     port: int,
-    tracker: StatsTracker,
+    store: StatsStore,
     frontend_dir: Path = DEFAULT_FRONTEND_DIR,
-) -> StatsHTTPServer:
-    server = create_stats_server(host, port, tracker, frontend_dir)
-    thread = threading.Thread(target=server.serve_forever, name="stats-http", daemon=True)
+) -> StatsServer:
+    app = create_app(store, frontend_dir)
+    config = uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, name="stats-http", daemon=True)
     thread.start()
-    return server
+
+    deadline = time.monotonic() + 5.0
+    while not server.started:
+        if not thread.is_alive():
+            raise OSError(f"Failed to start HTTP stats server on {host}:{port}")
+        if time.monotonic() >= deadline:
+            server.should_exit = True
+            raise OSError(f"Timed out starting HTTP stats server on {host}:{port}")
+        time.sleep(0.01)
+
+    bound_port = port
+    if server.servers and server.servers[0].sockets:
+        bound_port = server.servers[0].sockets[0].getsockname()[1]
+    return StatsServer(server, thread, bound_port)

@@ -4,12 +4,13 @@ from pathlib import Path
 
 import pytest
 
+from media import MediaSourceInfo
 from tests.harness import AppHarness
 
 
 def test_media_paths_for_nested_source(app: AppHarness) -> None:
     source = app.write_bytes_at(app.library / "Action" / "Movie.mkv", b"content")
-    info = app.media.MediaSourceInfo(library=app.library, source=source)
+    info = MediaSourceInfo(library=app.library, source=source)
 
     folder_stub = Path("Movies") / "Action"
     local_base = app.temp_root / "optimizerr" / folder_stub
@@ -33,7 +34,7 @@ def test_media_paths_for_nested_source(app: AppHarness) -> None:
 
 def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> None:
     root_source = app.write_bytes_at(app.library / "Root.mkv", b"content")
-    root_info = app.media.MediaSourceInfo(library=app.library, source=root_source)
+    root_info = MediaSourceInfo(library=app.library, source=root_source)
     assert root_info.source_folder_stub == Path("Movies")
     assert root_info.optimized_path == (app.output_dir / "Movies" / "Root - 1080p.mp4").resolve()
     assert root_info.local_copy_path == (app.temp_root / "optimizerr" / "Movies" / "Root.mkv").resolve()
@@ -42,7 +43,7 @@ def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> Non
         app.library / "Dots" / "Movie.2024.1080p.mkv",
         b"content",
     )
-    dotted_info = app.media.MediaSourceInfo(library=app.library, source=dotted_source)
+    dotted_info = MediaSourceInfo(library=app.library, source=dotted_source)
     assert dotted_info.optimized_path.name == "Movie.2024.1080p - 1080p.mp4"
     assert dotted_info.local_copy_path.name == "Movie.2024.1080p.mkv"
     assert dotted_info.transcode_temp_path.name == "Movie.2024.1080p.mkv.transcoding"
@@ -52,8 +53,8 @@ def test_media_paths_for_root_source_and_dotted_filename(app: AppHarness) -> Non
 def test_media_temp_paths_do_not_collide_for_same_stem(app: AppHarness) -> None:
     mkv = app.write_bytes_at(app.library / "Movie.mkv", b"mkv")
     mp4 = app.write_bytes_at(app.library / "Movie.mp4", b"mp4")
-    mkv_info = app.media.MediaSourceInfo(library=app.library, source=mkv)
-    mp4_info = app.media.MediaSourceInfo(library=app.library, source=mp4)
+    mkv_info = MediaSourceInfo(library=app.library, source=mkv)
+    mp4_info = MediaSourceInfo(library=app.library, source=mp4)
 
     assert mkv_info.local_copy_path != mp4_info.local_copy_path
     assert mkv_info.local_copy_temp_path != mp4_info.local_copy_temp_path

@@ -1,14 +1,34 @@
 from __future__ import annotations
 
+import os
 import shutil
-import sys
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from tests.harness import SRC_DIR, AppHarness, generate_test_video
+from tests.harness import AppHarness, generate_test_video
+
+_BOOTSTRAP_ROOT = Path(tempfile.mkdtemp(prefix="optimizerr-test-bootstrap-"))
+_BOOTSTRAP_LIBRARY = _BOOTSTRAP_ROOT / "library"
+_BOOTSTRAP_OUTPUT = _BOOTSTRAP_ROOT / "output"
+_BOOTSTRAP_LIBRARY.mkdir()
+_BOOTSTRAP_OUTPUT.mkdir()
+
+# Modules like media/config/notifications initialize settings at import time.
+# Give them valid paths before test modules are collected; individual tests
+# override the same settings object through the app fixture.
+os.environ["libraries"] = str(_BOOTSTRAP_LIBRARY)
+os.environ["output_dir"] = str(_BOOTSTRAP_OUTPUT)
+os.environ["notification_urls"] = ""
+os.environ["scan_interval_seconds"] = "300"
+os.environ["copy_bwlimit_kbps"] = "1000000"
+os.environ["http_host"] = "127.0.0.1"
+os.environ["http_port"] = "0"
+
+
+def pytest_sessionfinish() -> None:
+    shutil.rmtree(_BOOTSTRAP_ROOT, ignore_errors=True)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -47,7 +67,7 @@ def video_1080p(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[AppHarness]:
+def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AppHarness:
     library = tmp_path / "libraries" / "Movies"
     library.mkdir(parents=True)
     output_dir = tmp_path / "output"
@@ -55,30 +75,20 @@ def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[AppHarness]
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
 
-    monkeypatch.setenv("libraries", str(library))
-    monkeypatch.setenv("output_dir", str(output_dir))
-    monkeypatch.setenv("notification_urls", "")
-    monkeypatch.setenv("copy_bwlimit_kbps", "1000000")
+    from config import settings
+
+    monkeypatch.setattr(settings, "libraries", [library])
+    monkeypatch.setattr(settings, "output_dir", output_dir)
+    monkeypatch.setattr(settings, "notification_urls", [])
+    monkeypatch.setattr(settings, "scan_interval_seconds", 300)
+    monkeypatch.setattr(settings, "copy_bwlimit_kbps", 1_000_000)
+    monkeypatch.setattr(settings, "http_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "http_port", 0)
     monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
-    monkeypatch.syspath_prepend(str(SRC_DIR))
 
-    for module_name in ("main", "media", "config"):
-        sys.modules.pop(module_name, None)
-
-    import config
-    import main
-    import media
-
-    harness = AppHarness(
+    return AppHarness(
         tmp_path=tmp_path,
         library=library,
         output_dir=output_dir,
         temp_root=temp_root,
-        config=config,
-        media=media,
-        main=main,
     )
-    yield harness
-
-    for module_name in ("main", "media", "config"):
-        sys.modules.pop(module_name, None)

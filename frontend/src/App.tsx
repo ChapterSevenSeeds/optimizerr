@@ -12,18 +12,29 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import { api, type CurrentJobContract, type StatsResponseContract } from "./api/client";
+import { api, type JobContract, type StatsResponseContract } from "./api/client";
 import { formatBytes, formatDuration, formatProgress } from "./format";
 
 const POLL_INTERVAL_MS = 1000;
 
+const ACTIVE_STATES = new Set<string>([
+  "starting",
+  "copy_local",
+  "ffmpeg",
+  "copy_remote",
+]);
+
 const STATE_LABELS: Record<string, string> = {
+  queued: "Queued",
+  starting: "Starting",
   copy_local: "Copying to local storage",
   ffmpeg: "Transcoding (ffmpeg)",
   copy_remote: "Publishing to output",
+  finished: "Finished",
+  failed: "Failed",
 };
 
-function CurrentJobCard({ current }: { current: CurrentJobContract | null }) {
+function CurrentJobCard({ current }: { current: JobContract | null }) {
   if (current === null) {
     return (
       <Card withBorder shadow="sm" radius="md" padding="lg">
@@ -35,7 +46,8 @@ function CurrentJobCard({ current }: { current: CurrentJobContract | null }) {
     );
   }
 
-  const percent = current.progress?.percent ?? 0;
+  const progress = "progress" in current ? current.progress : null;
+  const percent = progress?.percent ?? 0;
 
   return (
     <Card withBorder shadow="sm" radius="md" padding="lg">
@@ -63,45 +75,55 @@ function CurrentJobCard({ current }: { current: CurrentJobContract | null }) {
         <Text size="sm" c="dimmed">
           Progress
         </Text>
-        <Text size="sm">{formatProgress(current.progress)}</Text>
+        <Text size="sm">{formatProgress(progress)}</Text>
         <Text size="sm" c="dimmed">
           ETA
         </Text>
-        <Text size="sm">{formatDuration(current.progress?.eta_seconds)}</Text>
+        <Text size="sm">{formatDuration(progress?.eta_seconds)}</Text>
       </SimpleGrid>
       <MantineProgress value={percent} mt="md" size="lg" radius="xl" />
     </Card>
   );
 }
 
-function QueueCard({ stats }: { stats: StatsResponseContract }) {
+function JobsCard({ jobs }: { jobs: JobContract[] }) {
   return (
     <Card withBorder shadow="sm" radius="md" padding="lg">
       <Group gap="xs" mb="md">
-        <Title order={3}>Queue</Title>
-        <Badge variant="light">{stats.queue.length}</Badge>
+        <Title order={3}>Jobs</Title>
+        <Badge variant="light">{jobs.length}</Badge>
       </Group>
-      {stats.queue.length === 0 ? (
-        <Text c="dimmed">Queue is empty.</Text>
+      {jobs.length === 0 ? (
+        <Text c="dimmed">No other jobs.</Text>
       ) : (
         <List spacing="sm" listStyleType="none">
-          {stats.queue.map((item) => (
+          {jobs.map((job) => (
             <List.Item
-              key={item.source_path}
+              key={job.source_path}
               style={{ borderTop: "1px solid var(--mantine-color-gray-2)", paddingTop: "0.5rem" }}
             >
               <Stack gap={2}>
                 <Group justify="space-between" align="baseline">
                   <Text fw={600} size="sm">
-                    {item.display_name}
+                    {job.display_name}
                   </Text>
-                  <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
-                    {formatBytes(item.size_bytes)}
-                  </Text>
+                  <Group gap="xs">
+                    <Badge variant="light" color={job.state === "failed" ? "red" : undefined}>
+                      {STATE_LABELS[job.state] ?? job.state}
+                    </Badge>
+                    <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+                      {formatBytes(job.size_bytes)}
+                    </Text>
+                  </Group>
                 </Group>
                 <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-                  {item.source_path}
+                  {job.source_path}
                 </Text>
+                {job.state === "failed" ? (
+                  <Text size="xs" c="red">
+                    {job.error_string}
+                  </Text>
+                ) : null}
               </Stack>
             </List.Item>
           ))}
@@ -149,6 +171,9 @@ export default function App() {
     };
   }, []);
 
+  const current = stats?.jobs.find((job) => ACTIVE_STATES.has(job.state)) ?? null;
+  const otherJobs = stats?.jobs.filter((job) => job !== current) ?? [];
+
   return (
     <Container size="md" py="xl">
       <Stack gap="md">
@@ -173,8 +198,8 @@ export default function App() {
           </Alert>
         ) : null}
 
-        <CurrentJobCard current={stats?.current ?? null} />
-        {stats !== null ? <QueueCard stats={stats} /> : null}
+        <CurrentJobCard current={current} />
+        {stats !== null ? <JobsCard jobs={otherJobs} /> : null}
       </Stack>
     </Container>
   );

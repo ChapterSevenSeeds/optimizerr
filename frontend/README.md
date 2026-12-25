@@ -28,7 +28,7 @@ Then open `http://127.0.0.1:8000`.
 The backend can emit its OpenAPI document directly from the Python contract types in `src/stats.py`:
 
 ```sh
-python src/main.py --emit-openapi
+python src/main.py openapi
 ```
 
 `npm run generate-api` runs that command, writes the local gitignored `frontend/openapi.json`, and regenerates the typed fetch client and API contracts in `src/api/Api.ts` with `swagger-typescript-api`. Use `npm run api:check` to ensure the generated code is up to date.

@@ -21,7 +21,7 @@ The backend serves a readonly stats UI at `http://<host>:<http_port>/` and JSON 
 The OpenAPI 3.1 document is generated from the Python contract types in `src/stats.py`, served at `GET /openapi.json`, and can also be emitted directly with:
 
 ```sh
-python src/main.py --emit-openapi
+python src/main.py openapi
 ```
 
 The Vite/React/TypeScript/Mantine frontend can be run independently with a mock backend:

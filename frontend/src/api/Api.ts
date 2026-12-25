@@ -10,23 +10,90 @@
  * ---------------------------------------------------------------
  */
 
-/** ProgressUnit */
-export type ProgressUnit = "bytes" | "seconds";
-
-/** JobState */
-export type JobState = "copy_local" | "ffmpeg" | "copy_remote";
-
-/** CurrentJobContract */
-export interface CurrentJobContract {
+/** CopyLocalJobContract */
+export interface CopyLocalJobContract {
   /** Display Name */
   display_name: string;
-  progress: ProgressContract | null;
+  /** Processing Tries */
+  processing_tries: number;
+  progress: ProgressContract;
   /** Size Bytes */
   size_bytes: number;
   /** Source Path */
   source_path: string;
-  state: JobState;
+  /** State */
+  state: "copy_local";
 }
+
+/** CopyRemoteJobContract */
+export interface CopyRemoteJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  progress: ProgressContract;
+  /** Size Bytes */
+  size_bytes: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "copy_remote";
+}
+
+/** FailedJobContract */
+export interface FailedJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Error String */
+  error_string: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Size Bytes */
+  size_bytes: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "failed";
+}
+
+/** FfmpegJobContract */
+export interface FfmpegJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  progress: ProgressContract;
+  /** Size Bytes */
+  size_bytes: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "ffmpeg";
+}
+
+/** FinishedJobContract */
+export interface FinishedJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Size Bytes */
+  size_bytes: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "finished";
+}
+
+/** JobContract */
+export type JobContract =
+  | QueuedJobContract
+  | StartingJobContract
+  | CopyLocalJobContract
+  | FfmpegJobContract
+  | CopyRemoteJobContract
+  | FinishedJobContract
+  | FailedJobContract;
 
 /** ProgressContract */
 export interface ProgressContract {
@@ -41,23 +108,45 @@ export interface ProgressContract {
   unit: ProgressUnit;
 }
 
-/** QueueItemContract */
-export interface QueueItemContract {
+/** ProgressUnit */
+export type ProgressUnit = "bytes" | "seconds";
+
+/** QueuedJobContract */
+export interface QueuedJobContract {
   /** Display Name */
   display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
   /** Size Bytes */
   size_bytes: number;
   /** Source Path */
   source_path: string;
+  /** State */
+  state: "queued";
+}
+
+/** StartingJobContract */
+export interface StartingJobContract {
+  /** Display Name */
+  display_name: string;
+  /** Processing Tries */
+  processing_tries: number;
+  /** Size Bytes */
+  size_bytes: number;
+  /** Source Path */
+  source_path: string;
+  /** State */
+  state: "starting";
 }
 
 /** StatsResponseContract */
 export interface StatsResponseContract {
-  current: CurrentJobContract | null;
   /** Generated At */
   generated_at: string;
-  /** Queue */
-  queue: QueueItemContract[];
+  /** Jobs */
+  jobs: JobContract[];
+  /** Revision */
+  revision: number;
 }
 
 export type GetStatsData = StatsResponseContract;

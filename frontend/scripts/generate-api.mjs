@@ -22,7 +22,7 @@ if (!fromFile) {
     ) ?? "python3";
   const document = execFileSync(
     python,
-    [join(repoRoot, "src", "main.py"), "--emit-openapi"],
+    [join(repoRoot, "src", "main.py"), "openapi"],
     { cwd: repoRoot, encoding: "utf8" },
   );
   writeFileSync(openapiPath, document);

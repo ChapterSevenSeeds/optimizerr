@@ -13,7 +13,7 @@ COPY src ./src
 
 FROM backend AS openapi-builder
 
-RUN python -u src/main.py --emit-openapi > /openapi.json
+RUN python -u src/main.py openapi > /openapi.json
 
 FROM node:22-slim AS frontend-builder
 
@@ -32,4 +32,4 @@ COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 EXPOSE 8080
 
-CMD ["python", "-u", "src/main.py"]
+CMD ["python", "-u", "src/main.py", "server"]
