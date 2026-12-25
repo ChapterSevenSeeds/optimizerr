@@ -1,13 +1,34 @@
 # Optimizerr frontend
 
-Readonly stats UI served by the Optimizerr backend at `/` and backed by `GET /api/stats`.
+Vite + React + TypeScript + Mantine UI readonly stats interface. The production build is served by the Python backend from `frontend/dist` at `/`.
 
-## Run standalone with mock data
+## Development
 
 ```sh
+cd frontend
+npm install
+npm run dev
+```
+
+The Vite dev server serves the mock `/api/stats` response from `mock-stats.json`, so no Python backend is needed.
+
+## Production build and mock server
+
+```sh
+cd frontend
+npm run build
+cd ..
 python3 frontend/mock_server.py
 ```
 
-Then open `http://127.0.0.1:8000`. The mock response lives in `mock-stats.json`; edit it to exercise different states, queue contents, progress units, or missing/complete progress.
+Then open `http://127.0.0.1:8000`.
 
-The API response is defined in `api-contract.d.ts` and mirrored by the backend contract types in `src/stats.py`.
+## API contract
+
+The backend can emit its OpenAPI document directly from the Python contract types in `src/stats.py`:
+
+```sh
+python src/main.py --emit-openapi
+```
+
+`npm run generate-api` runs that command, writes the local gitignored `frontend/openapi.json`, and regenerates the typed fetch client and API contracts in `src/api/Api.ts` with `swagger-typescript-api`. Use `npm run api:check` to ensure the generated code is up to date.

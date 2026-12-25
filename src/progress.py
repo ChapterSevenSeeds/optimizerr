@@ -9,7 +9,6 @@ from typing import IO
 
 ProgressCallback = Callable[[float, float, float | None], None]
 
-_RSYNC_PROGRESS_RE = re.compile(r"^\s*([\d,]+)B\s+(\d+)%")
 _FFMPEG_SPEED_RE = re.compile(r"^([\d.]+)x$")
 
 
@@ -36,7 +35,10 @@ def run_streaming_command(
     command: list[str],
     on_line: Callable[[str], None],
 ) -> subprocess.CompletedProcess[str]:
-    """Run a command while streaming stdout lines to a callback and capturing stderr."""
+    """Run a command, streaming each stdout line to on_line and capturing stderr.
+
+    Stdout is consumed by the callback and is not returned in the result.
+    """
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -73,7 +75,7 @@ def run_streaming_command(
     )
 
 
-def _compute_eta(processed: float, total: float, elapsed_seconds: float) -> float | None:
+def compute_eta(processed: float, total: float, elapsed_seconds: float) -> float | None:
     remaining = total - processed
     if remaining <= 0:
         return 0.0
@@ -83,27 +85,6 @@ def _compute_eta(processed: float, total: float, elapsed_seconds: float) -> floa
     if rate <= 0:
         return None
     return remaining / rate
-
-
-def run_rsync_with_progress(
-    command: list[str],
-    total_bytes: int,
-    on_progress: ProgressCallback,
-) -> subprocess.CompletedProcess[str]:
-    started = time.monotonic()
-
-    def handle_line(line: str) -> None:
-        match = _RSYNC_PROGRESS_RE.match(line)
-        if match is None:
-            return
-        processed = float(match.group(1).replace(",", ""))
-        elapsed = time.monotonic() - started
-        on_progress(processed, float(total_bytes), _compute_eta(processed, float(total_bytes), elapsed))
-
-    result = run_streaming_command(command, handle_line)
-    if result.returncode == 0:
-        on_progress(float(total_bytes), float(total_bytes), 0.0)
-    return result
 
 
 def _parse_ffmpeg_timestamp(value: str) -> float | None:
@@ -134,7 +115,7 @@ def run_ffmpeg_with_progress(
             eta_seconds = remaining / speed
         elif out_time_seconds > 0:
             elapsed = time.monotonic() - started
-            eta_seconds = _compute_eta(out_time_seconds, duration_seconds, elapsed)
+            eta_seconds = compute_eta(out_time_seconds, duration_seconds, elapsed)
         on_progress(out_time_seconds, duration_seconds, eta_seconds)
 
     def handle_line(line: str) -> None:
@@ -146,7 +127,7 @@ def run_ffmpeg_with_progress(
         key = key.strip()
         value = raw_value.strip()
 
-        if key in ("out_time_us", "out_time_ms") and value not in ("N/A", ""):
+        if key == "out_time_us" and value not in ("N/A", ""):
             try:
                 out_time_seconds = float(value) / 1_000_000.0
             except ValueError:

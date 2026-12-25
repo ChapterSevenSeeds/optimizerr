@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import unquote, urlsplit
 
+from openapi import build_openapi_document
 from stats import StatsResponseContract, StatsTracker
 
-DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
 class StatsRequestHandler(BaseHTTPRequestHandler):
@@ -20,9 +21,12 @@ class StatsRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/stats":
             self._send_json(server.tracker.snapshot())
             return
+        if parsed.path == "/openapi.json":
+            self._send_json(build_openapi_document())
+            return
         self._send_static(server.frontend_dir, parsed.path)
 
-    def _send_json(self, payload: StatsResponseContract) -> None:
+    def _send_json(self, payload: object) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")

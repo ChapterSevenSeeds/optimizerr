@@ -1,17 +1,48 @@
+from __future__ import annotations
+
+import argparse
+import json
 import logging
 import mimetypes
 import queue
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
+
+def parse_cli_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Optimizerr media optimizer")
+    parser.add_argument(
+        "--emit-openapi",
+        action="store_true",
+        help="Print the OpenAPI document and exit without starting the optimizer",
+    )
+    return parser.parse_args(argv)
+
+
+def emit_openapi() -> None:
+    from openapi import build_openapi_document
+
+    print(json.dumps(build_openapi_document(), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    cli_args = parse_cli_args(sys.argv[1:])
+    if cli_args.emit_openapi:
+        emit_openapi()
+        raise SystemExit(0)
+
 import apprise
+import humanize
 
 from config import settings
+from file_copy import copy_with_progress
 from http_stats import StatsHTTPServer, start_stats_server
 from media import MediaSourceInfo
-from progress import ProgressCallback, run_ffmpeg_with_progress, run_rsync_with_progress
+from progress import ProgressCallback, run_ffmpeg_with_progress
 from stats import JobState, ProgressUnit, StatsTracker
 
 
@@ -19,22 +50,37 @@ FORMAT = "%(asctime)s %(levelname)s %(message)s"
 logging.basicConfig(
     level="NOTSET", format=FORMAT, datefmt="[%X]"
 )
-log = logging.getLogger("rich")
+log = logging.getLogger("optimizerr")
 logging.getLogger("apprise").setLevel(logging.INFO)
+
+
+class SourceRegistry:
+    """Track queued/handled sources so scans do not enqueue duplicates."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sources: set[Path] = set()
+
+    def claim(self, source: Path) -> bool:
+        with self._lock:
+            if source in self._sources:
+                return False
+            self._sources.add(source)
+            return True
+
+    def release(self, source: Path) -> None:
+        with self._lock:
+            self._sources.discard(source)
+
+
+source_registry = SourceRegistry()
 
 HDR_FILTER = "scale=1920:-2,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 SDR_FILTER = "scale=1920:-2"
 
 
 def format_size(num_bytes: int) -> str:
-    if num_bytes < 1024:
-        return f"{num_bytes} bytes"
-    size = float(num_bytes)
-    for unit in ("KiB", "MiB", "GiB", "TiB"):
-        size /= 1024.0
-        if size < 1024.0 or unit == "TiB":
-            return f"{size:.1f} {unit} ({num_bytes} bytes)"
-    return f"{num_bytes} bytes"
+    return f"{humanize.naturalsize(num_bytes, binary=True)} ({num_bytes} bytes)"
 
 
 def progress_callback(tracker: StatsTracker | None, unit: ProgressUnit) -> ProgressCallback:
@@ -71,19 +117,32 @@ def send_notification(title: str, body: str) -> None:
 
 def iter_media_files() -> Iterator[MediaSourceInfo]:
     for library in settings.libraries:
-        for path in library.rglob("*"):
-            if not path.is_file():
-                continue
+        try:
+            for path in library.rglob("*"):
+                try:
+                    if not path.is_file():
+                        continue
+                except OSError as e:
+                    log.warning(f"Failed to inspect {path}: {e}")
+                    continue
 
-            mime_type = mimetypes.guess_type(path)[0]
-            if mime_type and mime_type.startswith("video"):
-                yield MediaSourceInfo(library=library, source=path)
+                mime_type = mimetypes.guess_type(path)[0]
+                if mime_type and mime_type.startswith("video"):
+                    yield MediaSourceInfo(library=library, source=path)
+        except OSError as e:
+            log.error(f"Failed to scan library {library}: {e}")
 
 
 def log_orphaned_output_files(expected_files: set[Path]) -> None:
-    for path in settings.output_dir.rglob("*"):
-        if path.is_file() and path not in expected_files:
-            log.warning(f"Orphaned file in output directory: {path}")
+    try:
+        for path in settings.output_dir.rglob("*"):
+            try:
+                if path.is_file() and path not in expected_files:
+                    log.warning(f"Orphaned file in output directory: {path}")
+            except OSError as e:
+                log.warning(f"Failed to inspect output path {path}: {e}")
+    except OSError as e:
+        log.error(f"Failed to scan output directory {settings.output_dir}: {e}")
 
 
 def ensure_local_copy(media_file: MediaSourceInfo, tracker: StatsTracker | None = None) -> bool:
@@ -92,30 +151,23 @@ def ensure_local_copy(media_file: MediaSourceInfo, tracker: StatsTracker | None 
     local_copy_temp = media_file.local_copy_temp_path
     total_bytes = media_file.size_bytes
     if tracker is not None:
-        tracker.set_state(JobState.RSYNC_LOCAL)
-    log.info(f"Syncing {media_file.source} ({format_size(total_bytes)}) to local path {local_copy}")
+        tracker.set_state(JobState.COPY_LOCAL)
+    log.info(f"Copying {media_file.source} ({format_size(total_bytes)}) to local path {local_copy}")
     try:
-        local_copy.parent.mkdir(parents=True, exist_ok=True)
-        result = run_rsync_with_progress(
-            [
-                "rsync",
-                "-a",
-                "--info=progress2",
-                "--outbuf=N",
-                f"--bwlimit={settings.rsync_bwlimit_kbps}",
-                str(media_file.source),
-                str(local_copy_temp),
-            ],
-            total_bytes,
-            progress_callback(tracker, ProgressUnit.BYTES),
+        copy_with_progress(
+            media_file.source,
+            local_copy_temp,
+            bwlimit_kbps=settings.copy_bwlimit_kbps,
+            on_progress=progress_callback(tracker, ProgressUnit.BYTES),
         )
-        if result.returncode != 0:
-            log.error(f"Failed to copy {media_file.source} to {local_copy}: {command_error(result)}")
-            return False
         local_copy_temp.rename(local_copy)
         log.info(f"Renamed {local_copy_temp} to {local_copy}")
-    except (FileNotFoundError, OSError) as e:
+    except OSError as e:
         log.error(f"Failed to copy {media_file.source} to {local_copy}: {e}")
+        try:
+            local_copy_temp.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
     return True
@@ -125,7 +177,8 @@ def transcode_media_file(media_file: MediaSourceInfo, tracker: StatsTracker | No
     """Transcode the finished local copy and mark it as finished."""
     try:
         video_filter = HDR_FILTER if media_file.is_hdr else SDR_FILTER
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        duration_seconds = media_file.duration_seconds
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
         log.error(f"Failed to probe HDR status for {media_file.source}: {e}")
         return False
 
@@ -165,14 +218,14 @@ def transcode_media_file(media_file: MediaSourceInfo, tracker: StatsTracker | No
                 "mp4",
                 str(media_file.transcode_temp_path),
             ],
-            media_file.duration_seconds,
+            duration_seconds,
             progress_callback(tracker, ProgressUnit.SECONDS),
         )
         if result.returncode != 0:
             log.error(f"Failed to optimize {media_file.source}: {command_error(result)}")
             return False
         log.info(f"Finished optimizing {media_file.local_copy_path} to {media_file.transcode_temp_path}")
-    except (FileNotFoundError, OSError) as e:
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
         log.error(f"Failed to optimize {media_file.source}: {e}")
         return False
 
@@ -204,7 +257,7 @@ def publish_optimized_file(media_file: MediaSourceInfo, tracker: StatsTracker | 
     expected_size = media_file.transcode_finished_path.stat().st_size
     pending_exists = media_file.optimized_pending_path.exists()
     if tracker is not None:
-        tracker.set_state(JobState.RSYNC_REMOTE)
+        tracker.set_state(JobState.COPY_REMOTE)
     if pending_exists and media_file.optimized_pending_path.stat().st_size == expected_size:
         log.info(f"Reusing completed pending copy {media_file.optimized_pending_path}")
         if tracker is not None:
@@ -215,32 +268,16 @@ def publish_optimized_file(media_file: MediaSourceInfo, tracker: StatsTracker | 
                 0.0,
             )
     else:
-        if pending_exists:
-            log.info(f"Resuming copy to {media_file.optimized_pending_path}")
-        else:
-            log.info(f"Copying {media_file.transcode_finished_path} to {media_file.optimized_pending_path}")
+        log.info(f"Copying {media_file.transcode_finished_path} to {media_file.optimized_pending_path}")
         try:
-            result = run_rsync_with_progress(
-                [
-                    "rsync",
-                    "--inplace", # SMB behaves weird with partial file writes
-                    "--info=progress2",
-                    "--outbuf=N",
-                    f"--bwlimit={settings.rsync_bwlimit_kbps}",
-                    str(media_file.transcode_finished_path),
-                    str(media_file.optimized_pending_path),
-                ],
-                expected_size,
-                progress_callback(tracker, ProgressUnit.BYTES),
+            copy_with_progress(
+                media_file.transcode_finished_path,
+                media_file.optimized_pending_path,
+                bwlimit_kbps=settings.copy_bwlimit_kbps,
+                on_progress=progress_callback(tracker, ProgressUnit.BYTES),
             )
-            if result.returncode != 0:
-                log.error(
-                    f"Failed to copy {media_file.transcode_finished_path} to {media_file.optimized_pending_path}: "
-                    f"{command_error(result)}"
-                )
-                return False
             log.info(f"Copied {media_file.transcode_finished_path} to {media_file.optimized_pending_path}")
-        except (FileNotFoundError, OSError) as e:
+        except OSError as e:
             log.error(f"Failed to copy {media_file.transcode_finished_path} to {media_file.optimized_pending_path}: {e}")
             return False
 
@@ -266,29 +303,25 @@ def publish_optimized_file(media_file: MediaSourceInfo, tracker: StatsTracker | 
     return True
 
 
+def cleanup_temp_files(media_file: MediaSourceInfo, paths: list[Path]) -> None:
+    for path in paths:
+        if path.exists():
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                log.error(f"Failed to remove temp file {path}: {e}")
+
+
 def cleanup_incomplete_transcode(media_file: MediaSourceInfo) -> None:
-    """Remove a partial transcode; a partial local copy is left for rsync to resume."""
-    path = media_file.transcode_temp_path
-    if path.exists():
-        try:
-            path.unlink()
-        except OSError as e:
-            log.error(f"Failed to remove temp file {path}: {e}")
+    """Remove a partial transcode file."""
+    cleanup_temp_files(media_file, [media_file.transcode_temp_path])
 
 
 def optimize_media_file(media_file: MediaSourceInfo, tracker: StatsTracker | None = None) -> bool:
-    if not media_file.is_4k_or_higher:
-        log.info(f"Skipping non-4K file: {media_file.source} ({format_size(media_file.size_bytes)})")
-        return False
-
     media_file.local_copy_path.parent.mkdir(parents=True, exist_ok=True)
     media_file.transcode_temp_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        if media_file.optimized_path.exists():
-            log.info(f"Already optimized: {media_file.optimized_path}")
-            return True
-
         if not ensure_transcode(media_file, tracker):
             return False
 
@@ -301,85 +334,103 @@ def process_job(media_file: MediaSourceInfo, tracker: StatsTracker | None = None
     """
     Process a single media file for optimization.
 
-    1. rsync `source` to `local_copy_temp_path`, then rename to `local_copy_path`.
+    1. Copy `source` to `local_copy_temp_path`, then rename to `local_copy_path`.
     2. Transcode `local_copy_path` to `transcode_temp_path`.
     3. Atomically rename the transcoded file from `transcode_temp_path` to `transcode_finished_path`.
-    4. Rsync `transcode_finished_path` to `optimized_pending_path`.
+    4. Copy `transcode_finished_path` to `optimized_pending_path`.
     5. Atomically rename the optimized file from `optimized_pending_path` to `optimized_path`.
 
-    Returns True when the file was actually optimized, False when it was skipped or failed.
+    Returns True when the job is complete or permanently skipped, False when it
+    failed and should be retried on the next scan.
     """
     try:
         if not media_file.is_4k_or_higher:
-            log.info(f"Skipping non-4K file: {media_file.source} ({format_size(media_file.size_bytes)})")
-            return False
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            size_bytes = media_file.size_bytes
+            log.info(f"Skipping non-4K file: {media_file.source} ({format_size(size_bytes)})")
+            return True
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
         log.error(f"Failed to probe {media_file.source}: {e}")
         return False
 
-    size_bytes = media_file.size_bytes
-    size_description = format_size(size_bytes)
-    already_optimized = media_file.optimized_path.exists()
+    try:
+        size_bytes = media_file.size_bytes
+        size_description = format_size(size_bytes)
+    except OSError as e:
+        log.error(f"Failed to stat {media_file.source}: {e}")
+        return False
+
+    if media_file.optimized_path.exists():
+        log.info(f"Already optimized: {media_file.optimized_path}")
+        cleanup_temp_files(media_file, media_file.all_temp_paths)
+        return True
+
+    log.info(f"Optimizing file {media_file.source} ({size_description}) to {media_file.optimized_path}")
+    send_notification(
+        "Optimization started",
+        f"Started optimizing {media_file.source} ({size_description}) to {media_file.optimized_path}",
+    )
     if tracker is not None:
         tracker.start_job(media_file.source, size_bytes)
+
+    success = False
     try:
-        log.info(f"Optimizing file {media_file.source} ({size_description}) to {media_file.optimized_path}")
-        send_notification(
-            "Optimization started",
-            f"Started optimizing {media_file.source} ({size_description}) to {media_file.optimized_path}",
-        )
-
         success = optimize_media_file(media_file, tracker)
-        if success:
-            send_notification(
-                "Optimization finished",
-                f"Finished optimizing {media_file.source} to {media_file.optimized_path}",
-            )
-
-            # Clean up all temporary files
-            for path in media_file.all_temp_paths:
-                if path.exists():
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError as e:
-                        log.error(f"Failed to remove temp file {path}: {e}")
-        else:
-            send_notification(
-                "Optimization failed",
-                f"Failed to optimize {media_file.source}",
-            )
-
-        return success and not already_optimized
+    except (subprocess.CalledProcessError, OSError) as e:
+        log.error(f"Failed to process {media_file.source}: {e}")
     finally:
+        if success:
+            cleanup_temp_files(media_file, media_file.all_temp_paths)
+        else:
+            # Keep only the expensive reusable transcode result for the next retry.
+            cleanup_temp_files(
+                media_file,
+                [
+                    media_file.local_copy_path,
+                    media_file.local_copy_temp_path,
+                    media_file.transcode_temp_path,
+                    media_file.optimized_pending_path,
+                ],
+            )
         if tracker is not None:
             tracker.finish_current()
+
+    if success:
+        send_notification(
+            "Optimization finished",
+            f"Finished optimizing {media_file.source} to {media_file.optimized_path}",
+        )
+    else:
+        send_notification(
+            "Optimization failed",
+            f"Failed to optimize {media_file.source}",
+        )
+    return success
 
 
 def consume_jobs(
     jobs: queue.Queue[MediaSourceInfo | None],
-    stop_event: threading.Event,
     tracker: StatsTracker | None = None,
 ) -> None:
-    seen_sources: set[Path] = set()
-    processed_jobs = 0
-    while True:
-        media_file = jobs.get()
-        try:
-            if media_file is None:
-                return
-            if tracker is not None:
-                tracker.remove_from_queue(media_file.source)
-            if media_file.source in seen_sources:
-                continue
-            seen_sources.add(media_file.source)
-            if process_job(media_file, tracker):
-                processed_jobs += 1
-                if settings.max_jobs is not None and processed_jobs >= settings.max_jobs:
-                    log.info(f"Reached max_jobs limit of {settings.max_jobs}; stopping")
-                    stop_event.set()
+    try:
+        while True:
+            media_file = jobs.get()
+            try:
+                if media_file is None:
                     return
-        finally:
-            jobs.task_done()
+                if tracker is not None:
+                    tracker.remove_from_queue(media_file.source)
+                try:
+                    completed = process_job(media_file, tracker)
+                except Exception:
+                    log.exception(f"Unexpected error processing {media_file.source}")
+                    completed = False
+                if not completed:
+                    source_registry.release(media_file.source)
+            finally:
+                jobs.task_done()
+    except Exception:
+        log.exception("Consumer thread crashed")
+        raise
 
 
 def produce_jobs(
@@ -394,6 +445,8 @@ def produce_jobs(
         if stop_event.is_set():
             return
         expected_files.add(media_file.optimized_path)
+        if not source_registry.claim(media_file.source):
+            continue
         if tracker is not None:
             try:
                 size_bytes = media_file.size_bytes
@@ -428,16 +481,29 @@ def main() -> None:
 
     jobs: queue.Queue[MediaSourceInfo | None] = queue.Queue()
     stop_event = threading.Event()
-    consumer = threading.Thread(target=consume_jobs, args=(jobs, stop_event, tracker), name="consumer")
+    consumer = threading.Thread(target=consume_jobs, args=(jobs, tracker), name="consumer")
     consumer.start()
 
     first_scan = True
     try:
         while not stop_event.is_set():
+            if not consumer.is_alive():
+                log.error("Consumer thread stopped unexpectedly; shutting down")
+                stop_event.set()
+                break
             produce_jobs(jobs, stop_event, log_orphans=first_scan, tracker=tracker)
             first_scan = False
             log.info(f"Sleeping for {settings.scan_interval_seconds} seconds before next scan")
-            stop_event.wait(settings.scan_interval_seconds)
+            deadline = time.monotonic() + settings.scan_interval_seconds
+            while not stop_event.is_set():
+                if not consumer.is_alive():
+                    log.error("Consumer thread stopped unexpectedly; shutting down")
+                    stop_event.set()
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                stop_event.wait(min(1.0, remaining))
     except KeyboardInterrupt:
         log.info("Shutting down")
     finally:

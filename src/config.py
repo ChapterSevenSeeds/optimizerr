@@ -13,8 +13,7 @@ class Settings(BaseSettings):
     libraries: PathList
     output_dir: Path
     scan_interval_seconds: int = 300
-    rsync_bwlimit_kbps: int = 20000
-    max_jobs: int | None = None
+    copy_bwlimit_kbps: int = 20000
     notification_urls: NotificationUrlList = []
     http_host: str = "0.0.0.0"
     http_port: int = 8080

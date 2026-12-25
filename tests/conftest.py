@@ -13,7 +13,7 @@ from tests.harness import SRC_DIR, AppHarness, generate_test_video
 
 @pytest.fixture(scope="session", autouse=True)
 def required_tools() -> None:
-    missing = [tool for tool in ("ffmpeg", "ffprobe", "rsync") if shutil.which(tool) is None]
+    missing = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
     if missing:
         pytest.skip(f"Required tools are not installed: {', '.join(missing)}")
 
@@ -58,7 +58,7 @@ def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[AppHarness]
     monkeypatch.setenv("libraries", str(library))
     monkeypatch.setenv("output_dir", str(output_dir))
     monkeypatch.setenv("notification_urls", "")
-    monkeypatch.setenv("rsync_bwlimit_kbps", "1000000")
+    monkeypatch.setenv("copy_bwlimit_kbps", "1000000")
     monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
     monkeypatch.syspath_prepend(str(SRC_DIR))
 

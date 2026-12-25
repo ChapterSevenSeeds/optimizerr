@@ -6,6 +6,7 @@ apprise==2.4.0
 certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1
+humanize==4.17.0
 idna==3.22
 markdown-it-py==4.4.0
 mdurl==0.1.2

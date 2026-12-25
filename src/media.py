@@ -64,11 +64,11 @@ class MediaSourceInfo:
 
     @cached_property
     def transcode_temp_path(self) -> Path:
-        return self.local_copy_path.with_suffix(".transcoding")
+        return self.local_copy_path.with_name(f"{self.local_copy_path.name}.transcoding")
 
     @cached_property
     def transcode_finished_path(self) -> Path:
-        return self.transcode_temp_path.with_suffix(".transcoded")
+        return self.local_copy_path.with_name(f"{self.local_copy_path.name}.transcoded")
 
     @cached_property
     def all_temp_paths(self) -> list[Path]:

@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
 import urllib.request
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
 from http_stats import create_stats_server
+from openapi import build_openapi_document
 from stats import JobState, ProgressUnit, StatsResponseContract, StatsTracker
 
 
 def test_stats_tracker_exposes_contract_state() -> None:
     tracker = StatsTracker()
-    tracker.enqueue(Path("/media/Movie A.mkv"), 1000)
-    tracker.enqueue(Path("/media/Movie B.mkv"), 2000)
+    assert tracker.enqueue(Path("/media/Movie A.mkv"), 1000)
+    assert not tracker.enqueue(Path("/media/Movie A.mkv"), 1000)
+    assert tracker.enqueue(Path("/media/Movie B.mkv"), 2000)
 
     snapshot = tracker.snapshot()
     assert "generated_at" in snapshot
@@ -45,6 +51,9 @@ def test_stats_tracker_exposes_contract_state() -> None:
         },
     }
 
+    validated = TypeAdapter(StatsResponseContract).validate_python(snapshot)
+    assert validated["current"] is not None
+
     tracker.finish_current()
     assert tracker.snapshot()["current"] is None
 
@@ -72,22 +81,37 @@ def test_http_stats_server_serves_api_and_frontend(tmp_path: Path) -> None:
 
         with urllib.request.urlopen(f"{base_url}/") as response:
             assert response.read().decode("utf-8") == "<h1>Stats</h1>"
+
+        with urllib.request.urlopen(f"{base_url}/openapi.json") as response:
+            openapi_payload = json.loads(response.read())
+        assert openapi_payload == build_openapi_document()
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
 
 
+def test_openapi_cli_emits_generated_document() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, str(repo_root / "src" / "main.py"), "--emit-openapi"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    emitted = json.loads(result.stdout)
+    assert emitted == build_openapi_document()
+    assert emitted["openapi"] == "3.1.0"
+    assert "StatsResponseContract" in emitted["components"]["schemas"]
+
+
 def test_mock_stats_matches_frontend_contract_shape() -> None:
     mock_path = Path(__file__).resolve().parents[1] / "frontend" / "mock-stats.json"
-    mock: StatsResponseContract = json.loads(mock_path.read_text(encoding="utf-8"))
+    mock = json.loads(mock_path.read_text(encoding="utf-8"))
 
-    assert set(mock) == {"generated_at", "queue", "current"}
-    assert isinstance(mock["queue"], list)
-    current = mock["current"]
-    assert current is not None
-    assert set(current) == {"source_path", "display_name", "size_bytes", "state", "progress"}
-    assert current["state"] in {"rsync_local", "ffmpeg", "rsync_remote"}
-    if current["progress"] is not None:
-        assert set(current["progress"]) == {"unit", "processed", "total", "percent", "eta_seconds"}
-        assert current["progress"]["unit"] in {"bytes", "seconds"}
+    validated = TypeAdapter(StatsResponseContract).validate_python(mock)
+    assert validated["current"] is not None
+    assert validated["queue"]

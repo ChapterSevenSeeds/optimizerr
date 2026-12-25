@@ -10,9 +10,9 @@ from typing import TypedDict
 
 
 class JobState(StrEnum):
-    RSYNC_LOCAL = "rsync_local"
+    COPY_LOCAL = "copy_local"
     FFMPEG = "ffmpeg"
-    RSYNC_REMOTE = "rsync_remote"
+    COPY_REMOTE = "copy_remote"
 
 
 class ProgressUnit(StrEnum):
@@ -27,7 +27,7 @@ class QueueItemContract(TypedDict):
 
 
 class ProgressContract(TypedDict):
-    unit: str
+    unit: ProgressUnit
     processed: float
     total: float
     percent: float | None
@@ -38,7 +38,7 @@ class CurrentJobContract(TypedDict):
     source_path: str
     display_name: str
     size_bytes: int
-    state: str
+    state: JobState
     progress: ProgressContract | None
 
 
@@ -80,7 +80,7 @@ class _ProgressState:
             eta_seconds = round(max(0.0, self.eta_seconds), 2)
 
         return {
-            "unit": self.unit.value,
+            "unit": self.unit,
             "processed": round(self.processed, 2),
             "total": round(self.total, 2),
             "percent": percent,
@@ -101,7 +101,7 @@ class _CurrentJob:
             "source_path": self.source_path,
             "display_name": self.display_name,
             "size_bytes": self.size_bytes,
-            "state": self.state.value,
+            "state": self.state,
             "progress": self.progress.to_contract() if self.progress is not None else None,
         }
 
@@ -114,14 +114,20 @@ class StatsTracker:
         self._queue: list[_QueuedJob] = []
         self._current: _CurrentJob | None = None
 
-    def enqueue(self, source_path: Path, size_bytes: int) -> None:
+    def enqueue(self, source_path: Path, size_bytes: int) -> bool:
+        target = str(source_path)
         queued_job = _QueuedJob(
-            source_path=str(source_path),
+            source_path=target,
             display_name=source_path.name,
             size_bytes=size_bytes,
         )
         with self._lock:
+            if any(job.source_path == target for job in self._queue):
+                return False
+            if self._current is not None and self._current.source_path == target:
+                return False
             self._queue.append(queued_job)
+            return True
 
     def remove_from_queue(self, source_path: Path) -> None:
         target = str(source_path)
@@ -131,7 +137,7 @@ class StatsTracker:
                     del self._queue[index]
                     break
 
-    def start_job(self, source_path: Path, size_bytes: int, state: JobState = JobState.RSYNC_LOCAL) -> None:
+    def start_job(self, source_path: Path, size_bytes: int, state: JobState = JobState.COPY_LOCAL) -> None:
         current = _CurrentJob(
             source_path=str(source_path),
             display_name=source_path.name,
