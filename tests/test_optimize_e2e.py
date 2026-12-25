@@ -75,6 +75,32 @@ def test_max_jobs_only_counts_actual_transcodes(
     assert_optimized_output(transcoded.optimized_path)
 
 
+def test_local_copy_path_does_not_duplicate_extension(app: AppHarness, video_4k_sdr) -> None:
+    info = app.add_source(video_4k_sdr, "Action/Movie.mkv")
+
+    assert info.local_copy_path.name == "Movie.mkv"
+
+
+def test_new_local_copy_uses_progress_without_network_checksum(
+    app: AppHarness,
+    video_4k_sdr,
+    monkeypatch,
+) -> None:
+    info = app.add_source(video_4k_sdr, "Movie.mkv")
+    commands: list[list[str]] = []
+    real_run = app.main.subprocess.run
+
+    def spy(command, *args, **kwargs):
+        commands.append(command)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(app.main.subprocess, "run", spy)
+
+    assert app.main.ensure_local_copy(info)
+    assert "--info=progress2" in commands[0]
+    assert "-c" not in commands[0]
+
+
 def test_rsync_repairs_stale_local_copy(
     app: AppHarness,
     video_4k_sdr,

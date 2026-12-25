@@ -63,20 +63,25 @@ def log_orphaned_output_files(expected_files: set[Path]) -> None:
 def ensure_local_copy(media_file: MediaSourceInfo) -> bool:
     """Ensure the local copy matches the source using rsync's checksum validation."""
     log.info(f"Syncing {media_file.source} to local path {media_file.local_copy_path}")
+    command = [
+        "rsync",
+        "-a",
+        "--partial",
+        "--info=progress2",
+        "--outbuf=N",
+        f"--bwlimit={settings.rsync_bwlimit_kbps}",
+    ]
     try:
-        subprocess.run(
-            [
-                "rsync",
-                "-a",
-                "-c",
-                "--partial",
-                f"--bwlimit={settings.rsync_bwlimit_kbps}",
-                str(media_file.source),
-                str(media_file.local_copy_path),
-            ],
-            check=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        local_copy = media_file.local_copy_path
+        local_copy.parent.mkdir(parents=True, exist_ok=True)
+        if local_copy.exists() and local_copy.stat().st_size == media_file.source.stat().st_size:
+            # Only checksum an existing full-size copy. Checksumming a fresh or partial
+            # copy makes rsync read the entire source before transferring, bypassing
+            # --bwlimit and saturating the network.
+            command.append("-c")
+        command.extend([str(media_file.source), str(local_copy)])
+        subprocess.run(command, check=True)
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
         log.error(f"Failed to copy {media_file.source} to {media_file.local_copy_path}: {e}")
         return False
 
@@ -102,6 +107,7 @@ def transcode_media_file(media_file: MediaSourceInfo) -> bool:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-stats",
                 "-y",
                 "-i",
                 str(media_file.local_copy_path),
@@ -167,7 +173,8 @@ def publish_optimized_file(media_file: MediaSourceInfo) -> bool:
                 [
                     "rsync",
                     "--inplace", # SMB behaves weird with partial file writes
-                    "-c",
+                    "--info=progress2",
+                    "--outbuf=N",
                     f"--bwlimit={settings.rsync_bwlimit_kbps}",
                     str(media_file.transcode_finished_path),
                     str(media_file.optimized_pending_path),
