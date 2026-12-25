@@ -40,37 +40,23 @@ def test_skips_non_4k_video(app: AppHarness, video_1080p) -> None:
     assert not any(path.exists() for path in info.all_temp_paths)
 
 
-def test_reuses_finished_local_copy(
-    app: AppHarness,
-    video_4k_sdr,
-    caplog,
-) -> None:
-    info = app.add_source(video_4k_sdr, "Movie.mkv")
-    app.copy_file(info.source, info.local_copy_finished_path)
-
-    with caplog.at_level(logging.INFO, logger="rich"):
-        app.main.process_job(info)
-
-    assert "Reusing finished local copy" in caplog.text
-    assert_optimized_output(info.optimized_path)
-    assert not any(path.exists() for path in info.all_temp_paths)
-
-
-def test_resumes_partial_local_copy(
+def test_rsync_repairs_stale_local_copy(
     app: AppHarness,
     video_4k_sdr,
     caplog,
 ) -> None:
     info = app.add_source(video_4k_sdr, "Movie.mkv")
     source_bytes = info.source.read_bytes()
-    app.write_bytes_at(info.local_copy_temp_path, source_bytes[: max(1, len(source_bytes) // 2)])
+    corrupted_bytes = bytearray(source_bytes)
+    corrupted_bytes[len(corrupted_bytes) // 2] ^= 0xFF
+    local_copy = app.write_bytes_at(info.local_copy_path, bytes(corrupted_bytes))
+    shutil.copystat(info.source, local_copy)
 
     with caplog.at_level(logging.INFO, logger="rich"):
-        app.main.process_job(info)
+        assert app.main.ensure_local_copy(info)
 
-    assert "Resuming local copy" in caplog.text
-    assert_optimized_output(info.optimized_path)
-    assert not any(path.exists() for path in info.all_temp_paths)
+    assert "Syncing" in caplog.text
+    assert info.local_copy_path.read_bytes() == source_bytes
 
 
 def test_reuses_finished_transcode(
