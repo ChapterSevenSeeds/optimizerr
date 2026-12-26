@@ -20,7 +20,7 @@ from stats import (
     StatsResponseContract,
 )
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 @dataclass(frozen=True)

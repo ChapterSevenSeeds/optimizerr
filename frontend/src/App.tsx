@@ -16,7 +16,7 @@ import { api, type JobContract, type StatsResponseContract } from "./api/client"
 import "./App.css";
 import { formatDuration, formatProgress } from "./format";
 
-const POLL_INTERVAL_MS = 1000;
+const POLL_INTERVAL_MS = 10000;
 
 const ACTIVE_STATES = new Set<string>([
   "starting",
@@ -208,11 +208,7 @@ export default function App() {
   const failedJobs = stats?.jobs.filter((job) => job.state === "failed") ?? [];
 
   return (
-    <Container
-      size="md"
-      py="md"
-      style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}
-    >
+    <Container size="md" py="md" className="app-shell">
       <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
         <Group justify="space-between" align="baseline" style={{ flexShrink: 0 }}>
           <Title order={1}>Optimizerr</Title>

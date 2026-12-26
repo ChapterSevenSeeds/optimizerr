@@ -13,7 +13,7 @@ from typing import TypedDict
 
 from config import settings
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 def _temp_root() -> Path:

@@ -18,7 +18,7 @@ from jobs import (
 from media import MediaProbeInfo, MediaSourceInfo, cleanup_temp_artifacts, probe_media_file
 from progress import run_ffmpeg_with_progress
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 def format_size(num_bytes: int) -> str:
@@ -259,7 +259,7 @@ class JobProcessor:
             optimized = media_file.optimized_path
             if optimized.exists():
                 if optimized.stat().st_mtime_ns > source_mtime_ns:
-                    log.info(f"Already optimized: {optimized}")
+                    log.debug(f"Already optimized: {optimized}")
                     cleanup_temp_artifacts(media_file)
                     self.store.remove_job(media_file)
                     return True
@@ -268,7 +268,7 @@ class JobProcessor:
 
             probe = probe_media_file(media_file.source)
             if not probe.is_4k_or_higher:
-                log.info(f"Skipping non-4K file: {media_file.source} ({format_size(source_size_bytes)})")
+                log.debug(f"Skipping non-4K file: {media_file.source} ({format_size(source_size_bytes)})")
                 self.store.remove_job(media_file)
                 return True
 

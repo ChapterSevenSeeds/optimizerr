@@ -39,6 +39,10 @@ def main() -> None:
     FORMAT = "%(asctime)s %(levelname)s %(message)s"
     logging.basicConfig(level=logging.INFO, format=FORMAT, datefmt="[%X]", force=True)
     log = logging.getLogger("optimizerr")
+    log.handlers = [logging.StreamHandler()]
+    log.handlers[0].setFormatter(logging.Formatter(FORMAT, datefmt="[%X]"))
+    log.setLevel(logging.INFO)
+    log.propagate = False
     logging.getLogger("apprise").setLevel(logging.INFO)
     logging.getLogger("asyncio").setLevel(logging.INFO)
 

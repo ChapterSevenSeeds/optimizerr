@@ -2,7 +2,7 @@ import apprise
 from config import settings
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 notifier = apprise.Apprise()

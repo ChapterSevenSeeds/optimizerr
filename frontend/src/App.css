@@ -1,10 +1,19 @@
+.app-shell {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .job-sections {
   flex: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: repeat(3, minmax(0, 1fr));
   gap: var(--mantine-spacing-md);
-  min-height: calc(3 * 200px + 2 * var(--mantine-spacing-md));
+  min-height: 0;
+  overflow: hidden;
 }
 
 @media (min-width: 52rem) {

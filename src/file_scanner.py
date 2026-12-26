@@ -7,7 +7,7 @@ from typing import Callable
 
 from media import MediaSourceInfo
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 class VideoFileScanner:
