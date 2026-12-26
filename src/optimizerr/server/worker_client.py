@@ -41,6 +41,10 @@ class WorkerOffsetMismatch(WorkerClientError):
         self.received_bytes = received_bytes
 
 
+class WorkerStateConflict(WorkerClientError):
+    """The worker already moved the job past receiving source data."""
+
+
 class WorkerResultUnavailable(WorkerClientError):
     pass
 
@@ -113,22 +117,6 @@ class WorkerClient:
         except Exception as exc:
             raise WorkerClientError(f"Invalid worker job response: {exc}") from exc
 
-    async def get_job_status(self, url: str, api_key: str, attempt_id: str) -> WorkerJobStatus | None:
-        try:
-            response = await self._http.get(
-                f"{url.rstrip('/')}/v1/jobs/{attempt_id}",
-                headers=self._headers(api_key),
-            )
-        except httpx.HTTPError as exc:
-            raise self._wrap_transport(exc) from exc
-        if response.status_code == 401:
-            raise WorkerAuthError("Worker rejected the API key")
-        if response.status_code == 404:
-            return None
-        if response.status_code != 200:
-            raise WorkerClientError(f"Worker job status returned HTTP {response.status_code}")
-        return WorkerJobStatus.model_validate(response.json())
-
     async def upload_chunk(
         self,
         url: str,
@@ -181,6 +169,8 @@ class WorkerClient:
                 payload = {}
             if isinstance(payload.get("received_bytes"), int):
                 raise WorkerOffsetMismatch(payload["received_bytes"])
+            if payload.get("code") == "state":
+                raise WorkerStateConflict(payload.get("detail", "Worker rejected upload"))
             raise WorkerClientError(payload.get("detail", "Worker rejected upload"))
         if response.status_code == 404:
             raise WorkerResultUnavailable("Worker no longer has this job")

@@ -63,7 +63,6 @@ async def create_worker(
         await session.commit()
         worker_id = worker.id
     await orchestrator.sync_workers_from_db()
-    orchestrator.touch()
     runtime = orchestrator.workers[worker_id]
     return orchestrator.worker_contract(runtime)
 
@@ -93,7 +92,6 @@ async def update_worker(
             worker.enabled = payload.enabled
         await session.commit()
     await orchestrator.sync_workers_from_db()
-    orchestrator.touch()
     runtime = orchestrator.workers.get(worker_id)
     if runtime is None:
         raise HTTPException(status_code=404, detail="Worker not found")
@@ -121,7 +119,6 @@ async def delete_worker(
             await session.delete(worker)
             await session.commit()
     await orchestrator.sync_workers_from_db()
-    orchestrator.touch()
     return Response(status_code=204)
 
 

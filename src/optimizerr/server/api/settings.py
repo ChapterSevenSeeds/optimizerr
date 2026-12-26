@@ -55,7 +55,6 @@ async def update_settings(
             row.transfer_limit_kbps = payload.transfer_limit_kbps
         await session.commit()
     await orchestrator.limiter.set_limit_kbps(payload.transfer_limit_kbps)
-    orchestrator.touch()
     return SettingsContract(
         transfer_limit_kbps=orchestrator.limiter.limit_kbps
     )

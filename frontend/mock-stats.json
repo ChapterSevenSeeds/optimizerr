@@ -1,6 +1,5 @@
 {
   "generated_at": "2026-01-01T00:00:00+00:00",
-  "revision": 7,
   "transfer_limit_kbps": 20000,
   "jobs": [
     {
@@ -64,5 +63,6 @@
       "protocol_ok": true,
       "last_error": null
     }
-  ]
+  ],
+  "total_finished_jobs": 0
 }

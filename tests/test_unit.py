@@ -24,6 +24,7 @@ from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.shared.media import (
     canonical_output_path,
     has_same_stem_video_sibling,
+    is_video_file,
     output_candidates,
     probe_media_file,
 )
@@ -84,6 +85,13 @@ def test_probe_and_media_naming_rules(tmp_path: Path, video_4k_sdr: Path, video_
     assert candidate == (tmp_path / "out" / "Movies" / "Folder" / "Movie - 1080p.mp4").resolve()
     names = output_candidates(tmp_path / "out", library, source)
     assert names == [candidate, candidate.with_name("Movie.mkv - 1080p.mp4")]
+
+    # Video detection uses an explicit extension list, independent of the OS MIME database.
+    for name in ("a.mkv", "b.MKV", "c.m2ts", "d.ts", "e.mp4", "f.m4v"):
+        assert is_video_file(tmp_path / name), name
+    for name in ("a.srt", "b.jpg", "c.nfo", "d.txt"):
+        assert not is_video_file(tmp_path / name), name
+    assert is_video_file(source)
 
     sibling = source.with_suffix(".mp4")
     sibling.write_bytes(b"y")
@@ -251,6 +259,55 @@ async def test_worker_http_protocol_auth_chunks_validation_resume_and_cancel(tmp
         assert httpx.delete(f"{base}/v1/jobs/{attempt}", headers=auth).status_code == 204
         assert httpx.get(f"{base}/v1/status", headers=auth).json()["job"] is None
         assert httpx.delete(f"{base}/v1/jobs/{attempt}", headers=auth).status_code == 204
+    finally:
+        worker.stop()
+
+
+async def test_worker_reports_state_conflict_and_rejects_oversized_chunks(tmp_path: Path) -> None:
+    api_key = "worker-secret-api-key"
+    port_socket = __import__("socket").socket()
+    port_socket.bind(("127.0.0.1", 0))
+    port = port_socket.getsockname()[1]
+    port_socket.close()
+    settings = WorkerSettings(
+        worker_api_key=api_key,
+        worker_work_dir=tmp_path / "work",
+        worker_host="127.0.0.1",
+        worker_port=port,
+        worker_name="unit-worker",
+    )
+    worker = RunningUvicorn(create_worker_app(settings), port=port)
+    base = f"http://127.0.0.1:{port}"
+    auth = {"Authorization": f"Bearer {api_key}"}
+    try:
+        spec = {
+            "source_size_bytes": 4,
+            "source_mtime_ns": 1,
+            "duration_seconds": 1.0,
+            "is_hdr": False,
+        }
+        assert httpx.put(f"{base}/v1/jobs/x1", json=spec, headers=auth).status_code == 200
+        chunk = b"abcd"
+        headers = {**auth, "X-Chunk-SHA256": hashlib.sha256(chunk).hexdigest()}
+        first = httpx.put(f"{base}/v1/jobs/x1/source", params={"offset": 0}, content=chunk, headers=headers)
+        assert first.status_code == 200
+        # Re-sending the final chunk (lost reply) yields a machine-readable state conflict.
+        again = httpx.put(f"{base}/v1/jobs/x1/source", params={"offset": 0}, content=chunk, headers=headers)
+        assert again.status_code == 409 and again.json()["code"] == "state"
+        from optimizerr.worker import app as worker_app_module
+
+        original_limit = worker_app_module.MAX_RANGE_CHUNK
+        worker_app_module.MAX_RANGE_CHUNK = 8
+        try:
+            oversized = httpx.put(
+                f"{base}/v1/jobs/x1/source",
+                params={"offset": 0},
+                content=b"x" * 9,
+                headers={**auth, "X-Chunk-SHA256": "0" * 64},
+            )
+        finally:
+            worker_app_module.MAX_RANGE_CHUNK = original_limit
+        assert oversized.status_code == 413
     finally:
         worker.stop()
 

@@ -38,7 +38,6 @@ class AttemptRuntime:
     job_id: int
     worker_id: int
     task: asyncio.Task[None] | None = None
-    progress: ProgressContract | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +56,8 @@ class AttemptInfo:
 
 
 class AttemptRequeue(Exception):
+    """The attempt should be released and retried without counting a failure."""
+
     def __init__(self, reason: str, *, avoid_worker_id: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
@@ -64,7 +65,7 @@ class AttemptRequeue(Exception):
 
 
 class WorkerJobFailed(Exception):
-    pass
+    """A real job failure that counts against the retry budget."""
 
 
 class SourceChangedDuringJob(Exception):
@@ -73,6 +74,10 @@ class SourceChangedDuringJob(Exception):
 
 class SourceMissingDuringJob(Exception):
     pass
+
+
+class OutputConflict(Exception):
+    """The target output path cannot be safely written."""
 
 
 class RuntimeState:
@@ -88,7 +93,3 @@ class RuntimeState:
         # temporarily if a worker connection fails so other jobs are not blocked.
         self.upload_lock = asyncio.Lock()
         self.stopping = False
-        self.revision = 0
-
-    def touch(self) -> None:
-        self.revision += 1

@@ -15,12 +15,18 @@ MIN_FREE_MARGIN_BYTES = 64 * 1024 * 1024
 
 class WorkerHttpError(Exception):
     def __init__(
-        self, status_code: int, detail: str, *, received_bytes: int | None = None
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        received_bytes: int | None = None,
+        code: str | None = None,
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
         self.received_bytes = received_bytes
+        self.code = code
 
 
 @dataclass

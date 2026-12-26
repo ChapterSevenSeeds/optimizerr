@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import mimetypes
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +14,39 @@ HDR_FILTER = (
 )
 SDR_FILTER = "scale=1920:-2"
 
-FFMPEG_PROFILE = "1080p-v1"
+# Explicit list: mimetypes misses containers such as .mkv depending on the OS
+# MIME database (Python has no built-in entry for it, and slim containers ship
+# no /etc/mime.types).
+VIDEO_EXTENSIONS = frozenset(
+    {
+        ".3gp",
+        ".asf",
+        ".avi",
+        ".divx",
+        ".f4v",
+        ".flv",
+        ".m2ts",
+        ".m4v",
+        ".mk3d",
+        ".mks",
+        ".mkv",
+        ".mov",
+        ".mp4",
+        ".mpeg",
+        ".mpg",
+        ".mts",
+        ".ogm",
+        ".ogv",
+        ".ts",
+        ".vob",
+        ".webm",
+        ".wmv",
+    }
+)
+
+
+def is_video_file(path: Path) -> bool:
+    return path.suffix.lower() in VIDEO_EXTENSIONS
 
 
 def format_size(num_bytes: int) -> str:
@@ -43,8 +74,7 @@ def has_same_stem_video_sibling(source: Path) -> bool:
                 continue
         except OSError:
             continue
-        mime_type = mimetypes.guess_type(candidate.name)[0]
-        if mime_type and mime_type.startswith("video"):
+        if is_video_file(candidate):
             return True
     return False
 

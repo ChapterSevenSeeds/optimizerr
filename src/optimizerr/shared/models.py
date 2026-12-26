@@ -6,7 +6,18 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 ProgressUnit = Literal["bytes", "seconds"]
-JobState = Literal["queued", "uploading", "transcoding", "downloading", "finished", "failed"]
+JobState = Literal[
+    "pending",
+    "queued",
+    "uploading",
+    "transcoding",
+    "downloading",
+    "finished",
+    "failed",
+    "skipped",
+    "blocked",
+    "cancelled",
+]
 WorkerJobState = Literal["receiving", "transcoding", "transcoded", "failed"]
 
 
@@ -30,6 +41,8 @@ class JobContract(BaseModel):
     processing_tries: int
     error_string: str | None = None
     next_retry_at: datetime | None = None
+    file_revision: int = 0
+    file_id: int = 0
 
 
 class WorkerContract(BaseModel):
@@ -99,9 +112,9 @@ class NotificationTestResult(BaseModel):
 
 class StatsResponseContract(BaseModel):
     generated_at: datetime
-    revision: int
     transfer_limit_kbps: int
     jobs: list[JobContract]
+    total_finished_jobs: int = 0
     workers: list[WorkerContract]
 
 
@@ -137,17 +150,6 @@ class WorkerStatusResponse(BaseModel):
 class WorkerUploadResponse(BaseModel):
     received_bytes: int
     state: WorkerJobState
-
-
-class WorkerErrorResponse(BaseModel):
-    detail: str
-    received_bytes: int | None = None
-
-
-class ProtocolMismatch(BaseModel):
-    detail: str
-    server_protocol_version: int
-    worker_protocol_version: int | None = None
 
 
 # ----- OpenAPI request/response wrappers where FastAPI needs a concrete model -----

@@ -160,6 +160,7 @@ class RunningUvicorn:
         self.socket.bind((host, port))
         self.socket.listen(2048)
         self.socket.setblocking(False)
+        self.app: Any = app
         self.host = host
         self.port = self.socket.getsockname()[1]
         config = uvicorn.Config(

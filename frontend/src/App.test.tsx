@@ -48,6 +48,39 @@ describe("Optimizerr frontend", () => {
     expect(state.calls.some((call) => call.method === "POST" && call.path === "/api/jobs/4/retry")).toBe(true);
   });
 
+  it("groups pending jobs under queued and blocked jobs under errored without a retry button", async () => {
+    const base = {
+      source_path: "/media/Action/Example.mkv",
+      output_path: "/out/Movies/Action/Example - 1080p.mp4",
+      progress: null,
+      worker_id: null,
+      worker_name: null,
+      error_string: null,
+      next_retry_at: null,
+    };
+    state.jobs.push(
+      { ...base, id: 5, display_name: "Pending Movie.mkv", state: "pending", processing_tries: 0 },
+      {
+        ...base,
+        id: 6,
+        display_name: "Blocked Movie.mkv",
+        state: "blocked",
+        processing_tries: 0,
+        error_string: "good output path already exists",
+      },
+    );
+    renderApp(state);
+    const queued = await screen.findByTestId("job-column-queued");
+    expect(within(queued).getByText("Pending Movie.mkv")).toBeInTheDocument();
+    expect(within(queued).getByText("Queued Movie.mkv")).toBeInTheDocument();
+    const errored = screen.getByTestId("job-column-errored");
+    expect(within(errored).getByText("Blocked Movie.mkv")).toBeInTheDocument();
+    expect(within(errored).getByText("good output path already exists")).toBeInTheDocument();
+    // Blocked jobs cannot be retried; only the failed job offers Retry.
+    expect(within(errored).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(within(errored).getByText("Blocked")).toBeInTheDocument();
+  });
+
   it("adds, tests, edits, disables and deletes workers", async () => {
     const user = userEvent.setup();
     renderApp(state);

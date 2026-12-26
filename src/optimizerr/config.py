@@ -96,7 +96,6 @@ class WorkerSettings(BaseSettings):
     worker_host: str = "0.0.0.0"
     worker_port: int = 8081
     worker_name: str = Field(default_factory=socket.gethostname)
-    worker_max_parallel_jobs: int = Field(default=1, frozen=True)
 
     @field_validator("worker_api_key")
     @classmethod

@@ -22,6 +22,16 @@ export interface JobContract {
   display_name: string;
   /** Error String */
   error_string?: string | null;
+  /**
+   * File Id
+   * @default 0
+   */
+  file_id?: number;
+  /**
+   * File Revision
+   * @default 0
+   */
+  file_revision?: number;
   /** Id */
   id: number;
   /** Next Retry At */
@@ -35,12 +45,16 @@ export interface JobContract {
   source_path: string;
   /** State */
   state:
+    | "pending"
     | "queued"
     | "uploading"
     | "transcoding"
     | "downloading"
     | "finished"
-    | "failed";
+    | "failed"
+    | "skipped"
+    | "blocked"
+    | "cancelled";
   /** Worker Id */
   worker_id?: number | null;
   /** Worker Name */
@@ -139,8 +153,11 @@ export interface StatsResponseContract {
   generated_at: string;
   /** Jobs */
   jobs: JobContract[];
-  /** Revision */
-  revision: number;
+  /**
+   * Total Finished Jobs
+   * @default 0
+   */
+  total_finished_jobs?: number;
   /** Transfer Limit Kbps */
   transfer_limit_kbps: number;
   /** Workers */

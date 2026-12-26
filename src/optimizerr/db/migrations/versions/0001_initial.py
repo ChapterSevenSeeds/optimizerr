@@ -47,12 +47,10 @@ def upgrade() -> None:
         sa.Column("source_path", sa.Text(), nullable=False),
         sa.Column("size_bytes", sa.Integer(), nullable=False),
         sa.Column("mtime_ns", sa.Integer(), nullable=False),
-        sa.Column("duration_seconds", sa.Float(), nullable=False, server_default="0"),
-        sa.Column("is_hdr", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("is_4k", sa.Boolean(), nullable=False, server_default=sa.true()),
-        sa.Column("output_path", sa.Text(), nullable=False),
+        sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("handled_revision", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("deleted_at_epoch", sa.Float(), nullable=True),
         sa.UniqueConstraint("library_name", "relative_path", name="uq_media_files_identity"),
-        sa.UniqueConstraint("output_path", name="uq_media_files_output_path"),
     )
     op.create_table(
         "jobs",
@@ -63,13 +61,18 @@ def upgrade() -> None:
             sa.ForeignKey("media_files.id", ondelete="CASCADE"),
             nullable=False,
         ),
-        sa.Column("state", sa.String(length=30), nullable=False, server_default="queued"),
-        sa.Column("processing_tries", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("file_revision", sa.Integer(), nullable=False),
+        sa.Column("source_size_bytes", sa.Integer(), nullable=False),
+        sa.Column("source_mtime_ns", sa.Integer(), nullable=False),
+        sa.Column("duration_seconds", sa.Float(), nullable=False, server_default="0"),
+        sa.Column("is_hdr", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("output_path", sa.Text(), nullable=False),
+        sa.Column("owns_output", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("state", sa.String(length=30), nullable=False, server_default="pending"),
+        sa.Column("failure_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("error_string", sa.Text(), nullable=True),
-        sa.Column("next_retry_at_epoch", sa.Float(), nullable=True),
-        sa.Column("settle_until_epoch", sa.Float(), nullable=False, server_default="0"),
-        sa.Column("needs_probe", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("current_attempt_id", sa.String(length=64), nullable=True),
+        sa.Column("run_after_epoch", sa.Float(), nullable=True),
+        sa.Column("attempt_id", sa.String(length=64), nullable=True),
         sa.Column(
             "worker_id",
             sa.Integer(),
@@ -78,36 +81,15 @@ def upgrade() -> None:
         ),
         sa.Column("created_at_epoch", sa.Float(), nullable=False),
         sa.Column("updated_at_epoch", sa.Float(), nullable=False),
-        sa.UniqueConstraint("file_id", name="uq_jobs_file_id"),
+        sa.UniqueConstraint("file_id", "file_revision", name="uq_jobs_file_revision"),
     )
-    op.create_table(
-        "attempts",
-        sa.Column("id", sa.String(length=64), primary_key=True),
-        sa.Column(
-            "job_id",
-            sa.Integer(),
-            sa.ForeignKey("jobs.id", ondelete="CASCADE"),
-            nullable=False,
-        ),
-        sa.Column(
-            "worker_id",
-            sa.Integer(),
-            sa.ForeignKey("workers.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
-        sa.Column("state", sa.String(length=30), nullable=False, server_default="uploading"),
-        sa.Column("error_string", sa.Text(), nullable=True),
-        sa.Column("started_at_epoch", sa.Float(), nullable=False),
-        sa.Column("ended_at_epoch", sa.Float(), nullable=True),
-    )
-    op.create_index("ix_attempts_job_id", "attempts", ["job_id"])
-    op.create_index("ix_attempts_worker_id", "attempts", ["worker_id"])
+    op.create_index("ix_jobs_state", "jobs", ["state"])
+    op.create_index("ix_jobs_file_id", "jobs", ["file_id"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_attempts_worker_id", table_name="attempts")
-    op.drop_index("ix_attempts_job_id", table_name="attempts")
-    op.drop_table("attempts")
+    op.drop_index("ix_jobs_file_id", table_name="jobs")
+    op.drop_index("ix_jobs_state", table_name="jobs")
     op.drop_table("jobs")
     op.drop_table("media_files")
     op.drop_table("workers")

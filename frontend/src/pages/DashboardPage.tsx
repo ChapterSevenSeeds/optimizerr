@@ -18,6 +18,10 @@ import { formatBytes, formatDateTime, formatDuration, formatLimit, formatProgres
 const ACTIVE_STATES = new Set<string>(["uploading", "transcoding", "downloading"]);
 
 const STATE_LABELS: Record<JobContract["state"], string> = {
+  pending: "Pending",
+  blocked: "Blocked",
+  skipped: "Skipped",
+  cancelled: "Cancelled",
   queued: "Queued",
   uploading: "Uploading to worker",
   transcoding: "Transcoding",
@@ -27,6 +31,10 @@ const STATE_LABELS: Record<JobContract["state"], string> = {
 };
 
 const STATE_COLORS: Record<JobContract["state"], string> = {
+  pending: "gray",
+  blocked: "orange",
+  skipped: "gray",
+  cancelled: "gray",
   queued: "gray",
   uploading: "blue",
   transcoding: "grape",
@@ -91,7 +99,7 @@ function JobListItem({ job, onRetry, retrying }: { job: JobContract; onRetry: (i
             </Button>
           ) : null}
         </Group>
-        {job.state === "failed" && job.error_string ? (
+        {(job.state === "failed" || job.state === "blocked") && job.error_string ? (
           <Text size="xs" c="red" style={{ overflowWrap: "anywhere" }}>
             {job.error_string}
           </Text>
@@ -105,22 +113,31 @@ function JobColumn({
   title,
   jobs,
   emptyText,
+  total,
   onRetry,
   retryingId,
 }: {
   title: string;
   jobs: JobContract[];
   emptyText: string;
+  total?: number;
   onRetry?: (id: number) => void;
   retryingId?: number | null;
 }) {
   return (
-    <Card withBorder shadow="sm" radius="md" padding="md" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
+    <Card
+      withBorder
+      shadow="sm"
+      radius="md"
+      padding="md"
+      style={{ display: "flex", flexDirection: "column", minHeight: 0 }}
+      data-testid={`job-column-${title.toLowerCase()}`}
+    >
       <Group gap="xs" mb="sm">
         <Title order={3} size="h4">
           {title}
         </Title>
-        <Badge variant="light">{jobs.length}</Badge>
+        <Badge variant="light">{total ?? jobs.length}</Badge>
       </Group>
       <div className="list-scroll" style={{ flex: 1 }}>
         {jobs.length === 0 ? (
@@ -128,14 +145,21 @@ function JobColumn({
             {emptyText}
           </Text>
         ) : (
-          jobs.map((job) => (
-            <JobListItem
-              key={job.id}
-              job={job}
-              onRetry={onRetry ?? (() => undefined)}
-              retrying={retryingId === job.id}
-            />
-          ))
+          <>
+            {total !== undefined && total > jobs.length ? (
+              <Text size="xs" c="dimmed" mb="xs">
+                Showing the {jobs.length} most recent of {total}.
+              </Text>
+            ) : null}
+            {jobs.map((job) => (
+              <JobListItem
+                key={job.id}
+                job={job}
+                onRetry={onRetry ?? (() => undefined)}
+                retrying={retryingId === job.id}
+              />
+            ))}
+          </>
         )}
       </div>
     </Card>
@@ -209,9 +233,11 @@ export default function DashboardPage() {
   }
 
   const activeJobs = stats.jobs.filter((job) => ACTIVE_STATES.has(job.state));
-  const queuedJobs = stats.jobs.filter((job) => job.state === "queued");
+  // Pending jobs are settling or waiting for their probe; show them as queued.
+  const queuedJobs = stats.jobs.filter((job) => job.state === "queued" || job.state === "pending");
   const finishedJobs = stats.jobs.filter((job) => job.state === "finished");
-  const failedJobs = stats.jobs.filter((job) => job.state === "failed");
+  // Blocked jobs are not failures, but the user needs to see why they wait.
+  const failedJobs = stats.jobs.filter((job) => job.state === "failed" || job.state === "blocked");
 
   return (
     <Stack gap="md">
@@ -273,7 +299,12 @@ export default function DashboardPage() {
 
       <SimpleGrid cols={{ base: 1, lg: 3 }} spacing="md">
         <JobColumn title="Queued" jobs={queuedJobs} emptyText="Queue is empty." />
-        <JobColumn title="Finished" jobs={finishedJobs} emptyText="No finished jobs." />
+        <JobColumn
+          title="Finished"
+          jobs={finishedJobs}
+          total={stats.total_finished_jobs}
+          emptyText="No finished jobs."
+        />
         <JobColumn
           title="Errored"
           jobs={failedJobs}

@@ -35,6 +35,7 @@ export default function WorkersPage() {
   const workersQuery = useQuery({
     queryKey: ["workers"],
     queryFn: async () => (await api.api.listWorkers({ cache: "no-store" })).data,
+    refetchInterval: 2000,
   });
 
   const refresh = async () => {

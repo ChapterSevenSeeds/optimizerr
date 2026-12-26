@@ -128,9 +128,9 @@ export function installMockBackend(state: MockState) {
     if (url.pathname === "/api/stats" && method === "GET") {
       const stats: StatsResponseContract = {
         generated_at: new Date().toISOString(),
-        revision: state.calls.length,
         transfer_limit_kbps: state.transfer_limit_kbps,
         jobs: state.jobs,
+        total_finished_jobs: state.jobs.filter((job) => job.state === "finished").length,
         workers: state.workers,
       };
       return jsonResponse(200, stats);

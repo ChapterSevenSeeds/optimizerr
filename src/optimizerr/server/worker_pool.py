@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -23,11 +23,13 @@ from optimizerr.shared.models import WorkerContract
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
-RequeueCallback = Callable[[str, str, bool], Awaitable[None]]
-
 
 class WorkerPool:
-    """Tracks registered workers, their health, and their HTTP connections."""
+    """Tracks registered workers, their health, and their HTTP connections.
+
+    Never writes job state. When a worker disappears, the owning JobManager
+    notices on its next pass and releases the worker's attempts.
+    """
 
     def __init__(
         self,
@@ -42,7 +44,7 @@ class WorkerPool:
         self.state = state
         self.client = client
         self.notifications = notifications
-        self.on_requeue_attempt: RequeueCallback | None = None
+        self.on_workers_changed: Callable[[], None] | None = None
 
     @property
     def workers(self) -> dict[int, WorkerRuntime]:
@@ -61,6 +63,7 @@ class WorkerPool:
         async with self.db.session() as session:
             rows = (await session.execute(select(Worker).order_by(Worker.id))).scalars().all()
         seen: set[int] = set()
+        changed = False
         for row in rows:
             seen.add(row.id)
             runtime = self.state.workers.get(row.id)
@@ -72,34 +75,29 @@ class WorkerPool:
                     api_key=row.api_key,
                     enabled=row.enabled,
                 )
+                changed = True
             else:
-                runtime.name = row.name
-                runtime.url = row.url
-                runtime.api_key = row.api_key
-                runtime.enabled = row.enabled
+                if (
+                    runtime.name != row.name
+                    or runtime.url != row.url
+                    or runtime.api_key != row.api_key
+                    or runtime.enabled != row.enabled
+                ):
+                    runtime.name = row.name
+                    runtime.url = row.url
+                    runtime.api_key = row.api_key
+                    runtime.enabled = row.enabled
+                    changed = True
         missing = [worker_id for worker_id in self.state.workers if worker_id not in seen]
         for worker_id in missing:
-            await self._detach_worker_runtime(worker_id)
+            self.state.workers.pop(worker_id, None)
+            changed = True
+        if changed:
+            self._notify_changed()
 
-    async def _requeue_for_worker(self, attempt_id: str, reason: str) -> None:
-        if self.on_requeue_attempt is None:
-            log.error(f"Cannot requeue attempt {attempt_id}: no requeue callback configured")
-            return
-        await self.on_requeue_attempt(attempt_id, reason, True)
-
-    async def _detach_worker_runtime(self, worker_id: int) -> None:
-        self.state.workers.pop(worker_id, None)
-        attempts = [
-            ar.attempt_id
-            for ar in list(self.state.active_attempts.values())
-            if ar.worker_id == worker_id
-        ]
-        for attempt_id in attempts:
-            await self._requeue_for_worker(attempt_id, "Worker was removed")
-
-    async def detach_worker(self, worker_id: int) -> None:
-        """Called before deleting a worker row; requeues work assigned to it."""
-        await self._detach_worker_runtime(worker_id)
+    def _notify_changed(self) -> None:
+        if self.on_workers_changed is not None:
+            self.on_workers_changed()
 
     async def delete_job(self, worker_id: int, attempt_id: str) -> None:
         runtime = self.state.workers.get(worker_id)
@@ -139,6 +137,8 @@ class WorkerPool:
         runtime.status = status
         runtime.last_error = None
         runtime.protocol_ok = status.protocol_version == PROTOCOL_VERSION
+        if not was_online:
+            self._notify_changed()
         if not runtime.protocol_ok:
             runtime.last_error = (
                 f"Incompatible worker protocol {status.protocol_version}; "
@@ -155,7 +155,6 @@ class WorkerPool:
             attempt_id = status.job.attempt_id
             if attempt_id not in self.state.active_attempts:
                 await self.client.delete_job(runtime.url, runtime.api_key, attempt_id)
-        self.state.touch()
 
     async def reaper_loop(self) -> None:
         while not self.state.stopping:
@@ -173,21 +172,7 @@ class WorkerPool:
                             "Worker offline",
                             f"Worker {runtime.name} has not responded and is now offline.",
                         )
-                        self.state.touch()
-                for runtime in list(self.state.workers.values()):
-                    reference = runtime.last_ok if runtime.last_ok is not None else runtime.created_mono
-                    offline_since = reference + self.settings.worker_offline_threshold_seconds
-                    if runtime.online or now - offline_since <= self.settings.worker_offline_grace_seconds:
-                        continue
-                    assigned = [
-                        ar.attempt_id
-                        for ar in list(self.state.active_attempts.values())
-                        if ar.worker_id == runtime.id
-                    ]
-                    for attempt_id in assigned:
-                        await self._requeue_for_worker(
-                            attempt_id, f"Worker {runtime.name} became unreachable"
-                        )
+                        self._notify_changed()
             except asyncio.CancelledError:
                 raise
             except Exception:

@@ -27,6 +27,25 @@ log = logging.getLogger(f"optimizerr.{__name__}")
 MAX_RANGE_CHUNK = 64 * 1024 * 1024
 
 
+async def _read_limited_body(request: Request, limit_bytes: int) -> bytes:
+    """Read the request body, rejecting payloads larger than the chunk limit."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit_bytes:
+                raise WorkerHttpError(413, "Request body exceeds the chunk size limit")
+        except ValueError:
+            raise WorkerHttpError(400, "Invalid Content-Length header") from None
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > limit_bytes:
+            raise WorkerHttpError(413, "Request body exceeds the chunk size limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -48,18 +67,27 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
         description="Worker API key sent as Authorization: Bearer <api key>",
     )
 
+    def valid_key(key: str) -> bool:
+        assert settings is not None
+        return secrets.compare_digest(
+            key.encode("utf-8"), settings.worker_api_key.encode("utf-8")
+        )
+
+    def valid_authorization(header: str | None) -> bool:
+        if header is None:
+            return False
+        scheme, _, key = header.partition(" ")
+        return scheme.lower() == "bearer" and valid_key(key)
+
     def require_api_key(
         credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
     ) -> None:
+        # Declares the bearer scheme in OpenAPI. Actual enforcement happens in
+        # the middleware below so every route (health, docs, unknown) is covered.
         if settings is None:
             raise HTTPException(status_code=503, detail="Worker is not configured")
-        if (
-            credentials is None
-            or credentials.scheme.lower() != "bearer"
-            or not secrets.compare_digest(
-                credentials.credentials.encode("utf-8"),
-                settings.worker_api_key.encode("utf-8"),
-            )
+        if credentials is None or credentials.scheme.lower() != "bearer" or not valid_key(
+            credentials.credentials
         ):
             raise HTTPException(
                 status_code=401,
@@ -71,7 +99,6 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
         title="Optimizerr Worker API",
         version=__version__,
         lifespan=lifespan,
-        max_body_size=65 * 1024 * 1024,
         dependencies=[Depends(require_api_key)],
     )
 
@@ -81,11 +108,7 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
         async def validate_api_key(request: Request, call_next):
             # Every worker HTTP request, including health and unknown routes,
             # must present the configured API key.
-            authorization = request.headers.get("Authorization")
-            expected = f"Bearer {settings.worker_api_key}"
-            if authorization is None or not secrets.compare_digest(
-                authorization.encode("utf-8"), expected.encode("utf-8")
-            ):
+            if not valid_authorization(request.headers.get("Authorization")):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Invalid or missing API key"},
@@ -103,6 +126,8 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
         payload: dict[str, object] = {"detail": exc.detail}
         if exc.received_bytes is not None:
             payload["received_bytes"] = exc.received_bytes
+        if exc.code is not None:
+            payload["code"] = exc.code
         return JSONResponse(status_code=exc.status_code, content=payload)
 
     @app.get("/healthz", operation_id="workerHealth")
@@ -160,7 +185,7 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
     ) -> WorkerUploadResponse | Response:
         try:
             try:
-                data = await request.body()
+                data = await _read_limited_body(request, MAX_RANGE_CHUNK)
             except ClientDisconnect:
                 return JSONResponse(
                     status_code=400,

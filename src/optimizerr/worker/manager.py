@@ -220,13 +220,16 @@ class WorkerManager:
             rt = await self._job_for(attempt_id)
             if rt.state != "receiving":
                 raise WorkerHttpError(
-                    409, f"Job is not accepting source data (state={rt.state})"
+                    409,
+                    f"Job is not accepting source data (state={rt.state})",
+                    code="state",
                 )
             if offset != rt.received_bytes:
                 raise WorkerHttpError(
                     409,
                     "Offset mismatch",
                     received_bytes=rt.received_bytes,
+                    code="offset",
                 )
             if offset + len(data) > rt.spec.source_size_bytes:
                 raise WorkerHttpError(400, "Chunk extends beyond expected source size")

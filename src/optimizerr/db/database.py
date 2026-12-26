@@ -86,6 +86,4 @@ class DatabaseManager:
         await self.engine.dispose()
 
 
-Database = DatabaseManager
-
-__all__ = ["Base", "DatabaseManager", "Database", "run_migrations", "sync_database_url"]
+__all__ = ["Base", "DatabaseManager", "run_migrations", "sync_database_url"]

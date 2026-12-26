@@ -65,7 +65,6 @@ function mockApi(): Plugin {
         const handle = async () => {
           if (path === "/stats" && method === "GET") {
             state.stats.generated_at = new Date().toISOString();
-            state.stats.revision = Number(state.stats.revision ?? 0) + 1;
             send(200, state.stats);
             return true;
           }

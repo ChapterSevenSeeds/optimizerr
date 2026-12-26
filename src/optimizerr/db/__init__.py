@@ -1,7 +1,8 @@
-from .database import Database, DatabaseManager
+from .database import DatabaseManager, run_migrations
 from .models import (
+    ACTIVE_JOB_STATES,
+    IN_FLIGHT_JOB_STATES,
     AppSettings,
-    Attempt,
     Base,
     Job,
     MediaFile,
@@ -10,13 +11,14 @@ from .models import (
 )
 
 __all__ = [
+    "ACTIVE_JOB_STATES",
+    "IN_FLIGHT_JOB_STATES",
     "AppSettings",
-    "Attempt",
     "Base",
-    "Database",
     "DatabaseManager",
     "Job",
     "MediaFile",
     "NotificationTarget",
     "Worker",
+    "run_migrations",
 ]

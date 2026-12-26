@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Index
+from sqlalchemy import (
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -35,6 +44,12 @@ class Worker(Base):
 
 
 class MediaFile(Base):
+    """One row per source path. The scanner bumps `revision` on any change.
+
+    History is kept on jobs (each job stores the file revision it was created
+    for). Deleting a source sets `deleted_at_epoch` instead of removing the row.
+    """
+
     __tablename__ = "media_files"
     __table_args__ = (
         UniqueConstraint("library_name", "relative_path", name="uq_media_files_identity"),
@@ -46,59 +61,51 @@ class MediaFile(Base):
     source_path: Mapped[str] = mapped_column(Text, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     mtime_ns: Mapped[int] = mapped_column(Integer, nullable=False)
-    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    is_hdr: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    is_4k: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    output_path: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    handled_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deleted_at_epoch: Mapped[float | None] = mapped_column(Float, nullable=True)
 
-    job: Mapped[Job | None] = relationship(
-        back_populates="media_file",
-        uselist=False,
-        cascade="all, delete-orphan",
-        single_parent=True,
-    )
+    jobs: Mapped[list[Job]] = relationship(back_populates="media_file")
 
 
 class Job(Base):
+    """One attempt to optimize one revision of a source file.
+
+    A job snapshots the source facts it was created for so its history stays
+    meaningful after the file changes. Only JobManager writes to this table.
+    """
+
     __tablename__ = "jobs"
+    __table_args__ = (
+        UniqueConstraint("file_id", "file_revision", name="uq_jobs_file_revision"),
+        Index("ix_jobs_state", "state"),
+        Index("ix_jobs_file_id", "file_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     file_id: Mapped[int] = mapped_column(
-        ForeignKey("media_files.id", ondelete="CASCADE"), nullable=False, unique=True
+        ForeignKey("media_files.id", ondelete="CASCADE"), nullable=False
     )
-    state: Mapped[str] = mapped_column(String(30), nullable=False, default="queued")
-    processing_tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    file_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_mtime_ns: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    is_hdr: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    output_path: Mapped[str] = mapped_column(Text, nullable=False)
+    owns_output: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_string: Mapped[str | None] = mapped_column(Text, nullable=True)
-    next_retry_at_epoch: Mapped[float | None] = mapped_column(Float, nullable=True)
-    settle_until_epoch: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    needs_probe: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    current_attempt_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    run_after_epoch: Mapped[float | None] = mapped_column(Float, nullable=True)
+    attempt_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     worker_id: Mapped[int | None] = mapped_column(
         ForeignKey("workers.id", ondelete="SET NULL"), nullable=True
     )
     created_at_epoch: Mapped[float] = mapped_column(Float, nullable=False)
     updated_at_epoch: Mapped[float] = mapped_column(Float, nullable=False)
 
-    media_file: Mapped[MediaFile] = relationship(back_populates="job")
-
-
-class Attempt(Base):
-    __tablename__ = "attempts"
-    __table_args__ = (Index("ix_attempts_job_id", "job_id"), Index("ix_attempts_worker_id", "worker_id"))
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    job_id: Mapped[int] = mapped_column(
-        ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
-    )
-    worker_id: Mapped[int | None] = mapped_column(
-        ForeignKey("workers.id", ondelete="SET NULL"), nullable=True
-    )
-    state: Mapped[str] = mapped_column(String(30), nullable=False, default="uploading")
-    error_string: Mapped[str | None] = mapped_column(Text, nullable=True)
-    started_at_epoch: Mapped[float] = mapped_column(Float, nullable=False)
-    ended_at_epoch: Mapped[float | None] = mapped_column(Float, nullable=True)
+    media_file: Mapped[MediaFile] = relationship(back_populates="jobs")
 
 
 ACTIVE_JOB_STATES = ("uploading", "transcoding", "downloading")
-ACTIVE_ATTEMPT_STATES = ("uploading", "transcoding", "downloading")
-TERMINAL_JOB_STATES = ("finished", "failed")
+IN_FLIGHT_JOB_STATES = ("pending", *ACTIVE_JOB_STATES)

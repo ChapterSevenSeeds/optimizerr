@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import logging
-import mimetypes
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from optimizerr.server.state import FileStat
+from optimizerr.shared.media import is_video_file
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
@@ -52,6 +52,23 @@ def safe_unlink(path: Path) -> None:
         log.warning(f"Failed to remove {path}: {exc}")
 
 
+def library_root_available(library: Path) -> bool:
+    """True when the library root exists, is readable and has at least one entry.
+
+    Used as a mount guard: an unmounted share looks like an empty directory,
+    and treating that as "all files deleted" would cancel and drop every job.
+    """
+    try:
+        if not library.is_dir():
+            return False
+        next(library.iterdir())
+    except StopIteration:
+        return False
+    except OSError:
+        return False
+    return True
+
+
 def walk_videos(library: Path) -> list[tuple[Path, FileStat]]:
     found: list[tuple[Path, FileStat]] = []
     try:
@@ -63,8 +80,7 @@ def walk_videos(library: Path) -> list[tuple[Path, FileStat]]:
         try:
             if not path.is_file():
                 continue
-            mime_type = mimetypes.guess_type(path)[0]
-            if not mime_type or not mime_type.startswith("video"):
+            if not is_video_file(path):
                 continue
             st = path.stat()
         except OSError as exc:
