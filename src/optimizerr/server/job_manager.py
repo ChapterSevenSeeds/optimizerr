@@ -35,8 +35,8 @@ from optimizerr.server.worker_client import WorkerClient, WorkerClientError
 from optimizerr.server.worker_pool import WorkerPool
 from optimizerr.shared.media import (
     MediaProbeInfo,
+    canonical_output_path,
     format_size,
-    output_candidates,
     pending_path_for,
     probe_media_file,
 )
@@ -281,9 +281,7 @@ class JobManager:
         """Return the canonical output path and an existing newer optimized output."""
         library = self._library_for(media)
         source = Path(media.source_path)
-        canonical, *legacy_names = output_candidates(
-            self.settings.output_dir, library, source
-        )
+        canonical = canonical_output_path(self.settings.output_dir, library, source)
 
         def _inspect() -> Path | None:
             try:
@@ -291,16 +289,6 @@ class JobManager:
                     return canonical
             except OSError:
                 pass
-            # Legacy names include the source's full name (e.g.
-            # "Movie.mkv - 1080p.mp4"), so they are unambiguous even when a
-            # same-stem sibling ("Movie.mp4") exists. v1 wrote these whenever a
-            # sibling was present; older development builds always used them.
-            for candidate in legacy_names:
-                try:
-                    if candidate.is_file() and candidate.stat().st_mtime_ns > media.mtime_ns:
-                        return candidate
-                except OSError:
-                    continue
             return None
 
         return canonical, await asyncio.to_thread(_inspect)
@@ -956,7 +944,7 @@ class JobManager:
                             raise WorkerJobFailed(
                                 f"Incomplete result copy: expected {result_size} bytes"
                             )
-                        await self._publish_file(session, job, media, pending_path)
+                        await self._publish_file(session, job, pending_path)
                     except OutputConflict as exc:
                         conflict = str(exc)
                     except WorkerJobFailed as exc:
@@ -1026,9 +1014,7 @@ class JobManager:
             )
         self.state.progress.pop(info.job_id, None)
 
-    async def _publish_file(
-        self, session, job: Job, media: MediaFile, pending_path: Path
-    ) -> None:
+    async def _publish_file(self, session, job: Job, pending_path: Path) -> None:
         target = Path(job.output_path)
         other = (
             await session.execute(
@@ -1059,22 +1045,6 @@ class JobManager:
         target.parent.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread(pending_path.replace, target)
         job.owns_output = True
-        # Remove an older v1-style output name now that the clean one exists.
-        library = self._library_for(media)
-        for legacy in output_candidates(
-            self.settings.output_dir, library, Path(media.source_path)
-        )[1:]:
-            legacy_owned = (
-                await session.execute(
-                    select(Job.id).where(
-                        Job.file_id == job.file_id,
-                        Job.output_path == str(legacy),
-                        Job.owns_output.is_(True),
-                    )
-                )
-            ).first()
-            if legacy_owned is not None:
-                safe_unlink(legacy)
 
     # ------------------------------------------------------------ due work
 

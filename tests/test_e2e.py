@@ -604,8 +604,9 @@ def test_e2e_same_stem_siblings_skip_collision_with_error(
         assert "already assigned to another source" in blocked["error_string"]
         output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
         assert_optimized_output(output)
-        assert not (stack.output_dir / "Movies" / "Movie.mkv - 1080p.mp4").exists()
-        assert not (stack.output_dir / "Movies" / "Movie.mp4 - 1080p.mp4").exists()
+        assert sorted(path.name for path in (stack.output_dir / "Movies").iterdir()) == [
+            "Movie - 1080p.mp4"
+        ]
     finally:
         stack.stop_all()
 
@@ -876,61 +877,41 @@ def test_e2e_restart_between_file_change_and_handling_is_not_lost(
         stack.stop_all()
 
 
-def test_e2e_legacy_optimized_outputs_are_recognized_automatically(
+def test_e2e_existing_output_is_adopted_and_replaced_after_source_change(
     tmp_path: Path, video_4k_sdr: Path, video_1080p: Path
 ) -> None:
     stack = Stack(tmp_path)
     try:
-        # v1 wrote the clean name normally and "<name> - 1080p.mp4" when a
-        # same-stem sibling existed; older development builds always wrote the
-        # extension-bearing name. All of them must be recognized on first scan.
-        pair_mkv = copy_file(video_4k_sdr, stack.library / "Pair.mkv")
-        pair_mp4 = copy_file(video_4k_sdr, stack.library / "Pair.mp4")
-        lone = copy_file(video_4k_sdr, stack.library / "Lone.mkv")
-        clean = copy_file(video_4k_sdr, stack.library / "Clean.mkv")
-        out = stack.output_dir / "Movies"
-        pair_mkv_out = copy_file(video_1080p, out / "Pair.mkv - 1080p.mp4")
-        pair_mp4_out = copy_file(video_1080p, out / "Pair.mp4 - 1080p.mp4")
-        lone_out = copy_file(video_1080p, out / "Lone.mkv - 1080p.mp4")
-        clean_out = copy_file(video_1080p, out / "Clean - 1080p.mp4")
-        for source, output in (
-            (pair_mkv, pair_mkv_out),
-            (pair_mp4, pair_mp4_out),
-            (lone, lone_out),
-            (clean, clean_out),
-        ):
-            ensure_newer(output, source)
-        originals = [pair_mkv_out, pair_mp4_out, lone_out, clean_out]
-        bytes_before = {path: path.read_bytes() for path in originals}
-
+        source = copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
+        copy_file(video_1080p, output)
+        ensure_newer(output, source)
+        original = output.read_bytes()
         server_url = stack.start_server()
         stack.start_worker("w1")
         stack.register_worker("w1")
-        # Enough time for several scans: nothing is queued, dispatched or rewritten.
+
+        # The existing clean output is adopted as already optimized: it stays out
+        # of the dashboard and its bytes are not rewritten.
         time.sleep(3.0)
         stats = fetch_stats(server_url)
         assert stats["jobs"] == []
         assert stats["total_finished_jobs"] == 0
-        assert not list(stack.output_dir.rglob("*.pending"))
-        for path, data in bytes_before.items():
-            assert path.read_bytes() == data
-        rows = _jobs_dump(stack)
-        assert sorted(row[3] for row in rows) == ["skipped"] * 4
+        assert output.read_bytes() == original
+        assert [row[3] for row in _jobs_dump(stack)] == ["skipped"]
 
-        # When an adopted source changes, the new job writes the clean canonical
-        # name and removes the old extension-bearing output it owned.
-        copy_file(video_4k_sdr, lone)
-        assert lone.stat().st_mtime_ns != clean_out.stat().st_mtime_ns
+        # Changing the source creates a new job that replaces the output it owns.
+        copy_file(video_4k_sdr, source)
 
-        def lone_finished() -> bool:
-            return jobs_by_name(fetch_stats(server_url)).get("Lone.mkv", {}).get("state") == "finished"
+        def movie() -> dict:
+            return jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {})
 
-        wait_until(lone_finished, timeout=60, description="changed source replaced its adopted output")
-        canonical = out / "Lone - 1080p.mp4"
-        assert_optimized_output(canonical)
-        assert not lone_out.exists()
-        # Untouched adopted outputs are still in place.
-        assert pair_mkv_out.read_bytes() == bytes_before[pair_mkv_out]
-        assert clean_out.read_bytes() == bytes_before[clean_out]
+        wait_until(
+            lambda: movie().get("state") == "finished",
+            timeout=60,
+            description="changed source replaces its adopted output",
+        )
+        assert_optimized_output(output)
+        assert [row[3] for row in _jobs_dump(stack)] == ["skipped", "finished"]
     finally:
         stack.stop_all()

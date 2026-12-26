@@ -30,7 +30,7 @@ Server bootstrap settings come from environment variables (or a `.env` file). Ru
 | `http_host` | No | `0.0.0.0` | Interface for the server UI/API. |
 | `http_port` | No | `8080` | Port for the server UI/API. |
 
-**Upgrading from v1:** the v1 `copy_bwlimit_kbps` and `notification_urls` environment variables are no longer read and are ignored. Configure the global transfer limit and Apprise notification targets in the UI instead. Only existing optimized outputs in the output directory are still recognized to avoid re-transcoding them.
+**Upgrading from v1:** the v1 `copy_bwlimit_kbps` and `notification_urls` environment variables are no longer read and are ignored. Configure the global transfer limit and Apprise notification targets in the UI instead. Existing optimized outputs at the clean target path are still recognized so they are not re-transcoded.
 
 Advanced tunables (environment variables): `settle_seconds` (default `60`, how long a new or changed source must stay stable before it is processed), `source_watch_interval_seconds` (`5`), `worker_poll_interval_seconds` (`2`), `worker_offline_threshold_seconds` (`15`), `worker_offline_grace_seconds` (`900`), and `max_processing_tries` (`3`).
 
@@ -84,7 +84,7 @@ Source change detection is best-effort and uses only size and modified time; fil
 
 ### Output naming and conflicts
 
-- New jobs always target the clean path `output_dir/<library>/<relative path>/<stem> - 1080p.mp4`. The legacy v1-style `<name> - 1080p.mp4` is only checked so existing outputs are recognized, never used as a target.
+- New jobs always target the clean path `output_dir/<library>/<relative path>/<stem> - 1080p.mp4`.
 - If a newer file already exists at the output path, it is adopted and the job is recorded as `skipped` (never redone). If an older file that the server does not own is there, or another live source owns the path, the job becomes `blocked` with an error logged once. It is rechecked every scan interval and finishes automatically once the path is free. A file that appears at the target while a result is downloading blocks the job at publish time instead of being overwritten.
 - Two sources with the same stem (for example `Movie.mkv` and `Movie.mp4`) both start, but only the first to publish owns the output; the other becomes `blocked`.
 

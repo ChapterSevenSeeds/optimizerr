@@ -23,9 +23,7 @@ from optimizerr.server.notifications import mask_apprise_url
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.shared.media import (
     canonical_output_path,
-    has_same_stem_video_sibling,
     is_video_file,
-    output_candidates,
     probe_media_file,
 )
 from optimizerr.shared.progress import FfmpegProgressParser, progress_contract
@@ -80,11 +78,8 @@ def test_probe_and_media_naming_rules(tmp_path: Path, video_4k_sdr: Path, video_
     source = library / "Folder" / "Movie.mkv"
     source.parent.mkdir()
     source.write_bytes(b"x")
-    assert not has_same_stem_video_sibling(source)
     candidate = canonical_output_path(tmp_path / "out", library, source)
     assert candidate == (tmp_path / "out" / "Movies" / "Folder" / "Movie - 1080p.mp4").resolve()
-    names = output_candidates(tmp_path / "out", library, source)
-    assert names == [candidate, candidate.with_name("Movie.mkv - 1080p.mp4")]
 
     # Video detection uses an explicit extension list, independent of the OS MIME database.
     for name in ("a.mkv", "b.MKV", "c.m2ts", "d.ts", "e.mp4", "f.m4v"):
@@ -93,14 +88,10 @@ def test_probe_and_media_naming_rules(tmp_path: Path, video_4k_sdr: Path, video_
         assert not is_video_file(tmp_path / name), name
     assert is_video_file(source)
 
+    # Same-stem sources share the one clean output name.
     sibling = source.with_suffix(".mp4")
     sibling.write_bytes(b"y")
-    assert has_same_stem_video_sibling(source)
-    # Same-stem sources share the same clean canonical output name; there is no
-    # alternate ".mkv - 1080p.mp4" target, only recognition of an existing one.
-    sibling_names = output_candidates(tmp_path / "out", library, sibling)
-    assert sibling_names[0] == candidate
-    assert sibling_names[1].name == "Movie.mp4 - 1080p.mp4"
+    assert canonical_output_path(tmp_path / "out", library, sibling) == candidate
 
 
 def test_progress_contract_and_ffmpeg_parser() -> None:

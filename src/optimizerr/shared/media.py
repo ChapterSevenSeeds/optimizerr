@@ -61,41 +61,11 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes} B ({num_bytes} bytes)"
 
 
-def has_same_stem_video_sibling(source: Path) -> bool:
-    try:
-        candidates = list(source.parent.iterdir())
-    except OSError:
-        return False
-    for candidate in candidates:
-        if candidate.name == source.name or candidate.stem != source.stem:
-            continue
-        try:
-            if not candidate.is_file():
-                continue
-        except OSError:
-            continue
-        if is_video_file(candidate):
-            return True
-    return False
-
-
 def canonical_output_path(output_dir: Path, library: Path, source: Path) -> Path:
     """The one clean Plex-friendly output path for a source file."""
     relative_parent = source.relative_to(library).parent
     base = output_dir / library.name / relative_parent
     return (base / f"{source.stem} - 1080p.mp4").resolve()
-
-
-def output_candidates(output_dir: Path, library: Path, source: Path) -> list[Path]:
-    """Paths that may already hold a transcoded output for this source.
-
-    The canonical clean name is always first. The source-name variant (which
-    includes the original extension) is only checked so existing v1 outputs
-    can still be recognized; it is never used as a target for new transcodes.
-    """
-    canonical = canonical_output_path(output_dir, library, source)
-    legacy = canonical.with_name(f"{source.name} - 1080p.mp4").resolve()
-    return [canonical] if legacy == canonical else [canonical, legacy]
 
 
 def pending_path_for(output_path: Path) -> Path:
