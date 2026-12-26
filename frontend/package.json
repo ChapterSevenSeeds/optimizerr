@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
     "preview": "vite preview",
     "generate-api": "node scripts/generate-api.mjs",
     "generate-api:from-file": "node scripts/generate-api.mjs --from-file",
@@ -14,15 +15,21 @@
   "dependencies": {
     "@mantine/core": "^9.9.2",
     "@mantine/hooks": "^9.9.2",
+    "@tanstack/react-query": "^5.108.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "jsdom": "^27.4.0",
     "swagger-typescript-api": "^13.15.0",
     "typescript": "~5.9.3",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^4.1.12"
   }
 }

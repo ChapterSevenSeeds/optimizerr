@@ -72,9 +72,16 @@ jobs:
         run: npm run api:check
         working-directory: frontend
 
+      - name: Run frontend tests
+        run: npm test
+        working-directory: frontend
+
       - name: Build frontend
         run: npm run build
         working-directory: frontend
 
-      - name: Run tests
+      - name: Type-check Python
+        run: .venv/bin/pyright
+
+      - name: Run backend tests (includes E2E and migration checks)
         run: .venv/bin/python -m pytest -v

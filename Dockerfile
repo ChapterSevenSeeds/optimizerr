@@ -30,6 +30,9 @@ FROM backend AS runtime
 
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
-EXPOSE 8080
+# The same image runs both modes:
+#   server: python -u src/main.py server
+#   worker: python -u src/main.py worker
+EXPOSE 8080 8081
 
 CMD ["python", "-u", "src/main.py", "server"]
