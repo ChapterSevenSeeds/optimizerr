@@ -37,7 +37,7 @@ def main() -> None:
     from notifications import send_notification
 
     FORMAT = "%(asctime)s %(levelname)s %(message)s"
-    logging.basicConfig(level="NOTSET", format=FORMAT, datefmt="[%X]")
+    logging.basicConfig(level=logging.INFO, format=FORMAT, datefmt="[%X]", force=True)
     log = logging.getLogger("optimizerr")
     logging.getLogger("apprise").setLevel(logging.INFO)
     logging.getLogger("asyncio").setLevel(logging.INFO)

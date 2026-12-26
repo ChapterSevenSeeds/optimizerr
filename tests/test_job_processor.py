@@ -575,3 +575,34 @@ def test_process_job_cancels_when_source_is_missing_before_processing(
 
     assert store.snapshot()["jobs"] == []
     assert not any(path.exists() for path in media.all_temp_paths)
+
+
+def test_process_job_accepts_existing_stem_named_optimized_output(
+    app: AppHarness,
+    video_4k_sdr: Path,
+    video_1080p: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    media = app.add_source(video_4k_sdr, "War Machine (2026) WEBDL-2160p.mp4")
+    legacy_output = (app.output_dir / media.source_folder_stub / f"{media.source.stem} - 1080p.mp4").resolve()
+    app.copy_file(video_1080p, legacy_output)
+    ensure_newer(legacy_output, media.source)
+    expected_bytes = legacy_output.read_bytes()
+    copy_calls, ffmpeg_calls = install_fake_media_tools(monkeypatch)
+    store = JobStore()
+    store.enqueue(media)
+    claimed = store.next_media(timeout=0)
+    assert claimed is not None
+    processor = JobProcessor(store, max_transfer_rate_kbps=1000)
+
+    with caplog.at_level(logging.INFO):
+        assert processor.process_job(claimed) is True
+
+    assert "Already optimized" in caplog.text
+    assert store.snapshot()["jobs"] == []
+    assert legacy_output.read_bytes() == expected_bytes
+    assert media.optimized_path == legacy_output
+    assert not media.optimized_path.with_name(f"{media.source.name} - 1080p.mp4").exists()
+    assert copy_calls == []
+    assert ffmpeg_calls == []

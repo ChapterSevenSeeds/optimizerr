@@ -54,7 +54,7 @@ class VideoFileScanner:
 
             try:
                 for path in source.rglob("*"):
-                    log.info(f"Checking file: {path}")
+                    log.debug(f"Checking file: {path}")
                     if self._stop_event.is_set():
                         return queued
 
@@ -68,7 +68,7 @@ class VideoFileScanner:
                         log.warning(f"Failed to inspect {path}: {e}")
                         continue
 
-                    log.info(f"Found video file: {path}")
+                    log.debug(f"Found video file: {path}")
                     try:
                         stat = path.stat()
                     except OSError as e:
@@ -78,10 +78,10 @@ class VideoFileScanner:
                     modified_ns = stat.st_mtime_ns
                     if self._file_cache.get(path) == modified_ns:
                         next_cache[path] = modified_ns
-                        log.info(f"Video file already in cache: {path}")
+                        log.debug(f"Video file already in cache: {path}")
                         continue
 
-                    log.info(f"Adding new video file to cache: {path}")
+                    log.debug(f"Adding new video file to cache: {path}")
                     try:
                         media_file = MediaSourceInfo(library=source, source=path)
                         accepted = self.callback(media_file)
@@ -105,6 +105,7 @@ class VideoFileScanner:
                 except Exception:
                     log.exception("Error in scan complete callback")
 
+        log.info(f"Scan complete, queued {queued} new video files")
         return queued
 
     def __scan_thread(self) -> None:

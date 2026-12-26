@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import mimetypes
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,25 @@ log = logging.getLogger(__name__)
 
 def _temp_root() -> Path:
     return Path(tempfile.gettempdir()) / "optimizerr"
+
+
+def _has_same_stem_video_sibling(source: Path) -> bool:
+    try:
+        candidates = list(source.parent.iterdir())
+    except OSError:
+        return False
+    for candidate in candidates:
+        if candidate.name == source.name or candidate.stem != source.stem:
+            continue
+        try:
+            if not candidate.is_file():
+                continue
+        except OSError:
+            continue
+        mime_type = mimetypes.guess_type(candidate.name)[0]
+        if mime_type and mime_type.startswith("video"):
+            return True
+    return False
 
 
 class FFProbeStream(TypedDict, total=False):
@@ -51,7 +71,12 @@ class MediaSourceInfo:
     @property
     def optimized_path(self) -> Path:
         """The final optimized path for the media file."""
-        return (settings.output_dir / self.source_folder_stub / f"{self.source.name} - 1080p.mp4").resolve()
+        filename = (
+            f"{self.source.name} - 1080p.mp4"
+            if _has_same_stem_video_sibling(self.source)
+            else f"{self.source.stem} - 1080p.mp4"
+        )
+        return (settings.output_dir / self.source_folder_stub / filename).resolve()
 
     @property
     def optimized_pending_path(self) -> Path:
