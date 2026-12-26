@@ -1,11 +1,14 @@
 {
   "generated_at": "2026-01-01T00:00:00+00:00",
   "revision": 7,
+  "transfer_limit_kbps": 20000,
   "jobs": [
     {
+      "id": 1,
       "source_path": "/media/movies/Example Movie (2025)/Example Movie.mkv",
       "display_name": "Example Movie.mkv",
-      "state": "ffmpeg",
+      "output_path": "/output/Movies/Example Movie (2025)/Example Movie - 1080p.mp4",
+      "state": "transcoding",
       "progress": {
         "unit": "seconds",
         "processed": 32.5,
@@ -13,20 +16,53 @@
         "percent": 27.08,
         "eta_seconds": 45.0
       },
-      "processing_tries": 1
+      "worker_id": 1,
+      "worker_name": "Basement PC",
+      "processing_tries": 1,
+      "error_string": null,
+      "next_retry_at": null
     },
     {
+      "id": 2,
       "source_path": "/media/movies/Another Movie (2024)/Another Movie.mkv",
       "display_name": "Another Movie.mkv",
+      "output_path": "/output/Movies/Another Movie (2024)/Another Movie - 1080p.mp4",
       "state": "queued",
-      "processing_tries": 0
+      "progress": null,
+      "worker_id": null,
+      "worker_name": null,
+      "processing_tries": 0,
+      "error_string": null,
+      "next_retry_at": null
     },
     {
+      "id": 3,
       "source_path": "/media/movies/Short Film.mkv",
       "display_name": "Short Film.mkv",
+      "output_path": "/output/Movies/Short Film - 1080p.mp4",
       "state": "failed",
+      "progress": null,
+      "worker_id": 1,
+      "worker_name": "Basement PC",
+      "processing_tries": 3,
       "error_string": "ffmpeg failed: exit status 1",
-      "processing_tries": 2
+      "next_retry_at": null
+    }
+  ],
+  "workers": [
+    {
+      "id": 1,
+      "name": "Basement PC",
+      "url": "http://192.168.1.50:8081",
+      "enabled": true,
+      "online": true,
+      "api_key_set": true,
+      "last_seen_at": "2026-01-01T00:00:00+00:00",
+      "version": "2.0.0",
+      "free_disk_bytes": 536870912000,
+      "current_job_id": 1,
+      "protocol_ok": true,
+      "last_error": null
     }
   ]
 }

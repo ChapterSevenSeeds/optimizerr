@@ -1,0 +1,193 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MantineProvider } from "@mantine/core";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import App from "./App";
+import { createMockState, installMockBackend, type MockState } from "./test/mockBackend";
+
+function renderApp(state: MockState) {
+  installMockBackend(state);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <MantineProvider>
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    </MantineProvider>,
+  );
+}
+
+describe("Optimizerr frontend", () => {
+  let state: MockState;
+  beforeEach(() => {
+    state = createMockState();
+  });
+
+  it("shows stats, workers, transfer limit and retries a failed job", async () => {
+    const user = userEvent.setup();
+    renderApp(state);
+
+    await screen.findByText("Transcode Me.mkv");
+    expect(screen.getAllByText("Worker: Basement PC").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("transfer-limit-badge")).toHaveTextContent("Transfer limit: 20,000 KiB/s");
+    expect(screen.getByText("Broken Movie.mkv")).toBeInTheDocument();
+    expect(screen.getByText("ffmpeg failed: exit status 1")).toBeInTheDocument();
+    expect(screen.getByText(/Free disk: 1\.0 GiB/)).toBeInTheDocument();
+
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    await user.click(retryButton);
+    await waitFor(() => {
+      expect(state.jobs.find((job) => job.id === 4)?.state).toBe("queued");
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    });
+    expect(state.calls.some((call) => call.method === "POST" && call.path === "/api/jobs/4/retry")).toBe(true);
+  });
+
+  it("adds, tests, edits, disables and deletes workers", async () => {
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Workers" }));
+    await screen.findByText("Basement PC");
+
+    await user.type(screen.getByLabelText(/^Name/), "Media Server");
+    await user.type(screen.getByLabelText(/^URL/), "http://192.168.1.60:8081");
+    await user.type(screen.getByLabelText(/^API key/), "super-secret-token");
+    await user.click(screen.getByRole("button", { name: "Add worker" }));
+
+    await waitFor(() => expect(state.workers).toHaveLength(2));
+    const created = state.workers[1];
+    expect(created.name).toBe("Media Server");
+    expect(created.api_key_set).toBe(true);
+    const createCall = state.calls.find((call) => call.method === "POST" && call.path === "/api/workers");
+    expect(createCall?.body).toEqual({
+      name: "Media Server",
+      url: "http://192.168.1.60:8081",
+      api_key: "super-secret-token",
+      enabled: true,
+    });
+
+    const card = await screen.findByTestId(`worker-${created.id}`);
+    await within(card).getByRole("button", { name: "Test" }).click();
+    expect(await screen.findByText(/Mock worker responded/)).toBeInTheDocument();
+
+    await within(card).getByRole("button", { name: "Edit" }).click();
+    const nameInput = screen.getByLabelText(/^Name/);
+    expect(nameInput).toHaveValue("Media Server");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Renamed Server");
+    await user.click(screen.getByRole("button", { name: "Save worker" }));
+    await waitFor(() => expect(state.workers[1].name).toBe("Renamed Server"));
+    const updateCall = state.calls.find(
+      (call) => call.method === "PATCH" && call.path === `/api/workers/${created.id}`,
+    );
+    expect(updateCall?.body).toEqual({
+      name: "Renamed Server",
+      url: "http://192.168.1.60:8081",
+      enabled: true,
+    });
+    expect(JSON.stringify(updateCall?.body)).not.toContain("super-secret-token");
+
+    const renamedCard = await screen.findByTestId(`worker-${created.id}`);
+    await within(renamedCard).getByRole("button", { name: "Disable" }).click();
+    await waitFor(() => expect(state.workers[1].enabled).toBe(false));
+    await waitFor(() => expect(within(screen.getByTestId(`worker-${created.id}`)).getByRole("button", { name: "Enable" })).toBeInTheDocument());
+
+    await within(screen.getByTestId(`worker-${created.id}`)).getByRole("button", { name: "Delete" }).click();
+    await waitFor(() => expect(state.workers).toHaveLength(1));
+    expect(screen.queryByTestId(`worker-${created.id}`)).not.toBeInTheDocument();
+  });
+
+  it("shows validation errors from worker creation", async () => {
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Workers" }));
+    await screen.findByText("Basement PC");
+    await user.type(screen.getByLabelText(/^Name/), "Bad");
+    await user.type(screen.getByLabelText(/^URL/), "ftp://bad");
+    await user.type(screen.getByLabelText(/^API key/), "some-token");
+    await user.click(screen.getByRole("button", { name: "Add worker" }));
+    expect(await screen.findByText("Worker URL must start with http:// or https://")).toBeInTheDocument();
+    expect(state.workers).toHaveLength(1);
+  });
+
+  it("saves the global transfer limit", async () => {
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    const limitInput = await screen.findByLabelText("Transfer limit (KiB/s)");
+    await waitFor(() => expect(limitInput).toHaveValue("20000"));
+    await user.clear(limitInput);
+    await user.type(limitInput, "512");
+    await user.click(screen.getByRole("button", { name: "Save limit" }));
+    await waitFor(() => expect(state.transfer_limit_kbps).toBe(512));
+    expect(await screen.findByText("Saved: 512 KiB/s")).toBeInTheDocument();
+    const putCall = state.calls.find((call) => call.method === "PUT" && call.path === "/api/settings");
+    expect(putCall?.body).toEqual({ transfer_limit_kbps: 512 });
+
+    await user.click(screen.getByRole("tab", { name: "Dashboard" }));
+    expect(await screen.findByTestId("transfer-limit-badge")).toHaveTextContent("Transfer limit: 512 KiB/s");
+  });
+
+  it("manages notification targets including masked URLs and test actions", async () => {
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    await screen.findByText("Existing alerts");
+
+    await user.type(screen.getByLabelText(/^Notification name/), "New Hook");
+    await user.type(screen.getByLabelText(/^Apprise URL/), "json://alerts.example/hook");
+    await user.click(screen.getByRole("button", { name: "Add notification" }));
+    await waitFor(() => expect(state.notifications).toHaveLength(2));
+    expect(state.notifications[1].url_masked).toBe("json://\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022");
+    const createCall = state.calls.find(
+      (call) => call.method === "POST" && call.path === "/api/notifications",
+    );
+    expect(createCall?.body).toEqual({
+      name: "New Hook",
+      url: "json://alerts.example/hook",
+      enabled: true,
+    });
+
+    const newCard = await screen.findByTestId(`notification-${state.notifications[1].id}`);
+    expect(within(newCard).queryByText(/alerts\.example/)).not.toBeInTheDocument();
+    await within(newCard).getByRole("button", { name: "Test" }).click();
+    expect(await screen.findByText(/Mock notification sent/)).toBeInTheDocument();
+
+    await within(newCard).getByRole("button", { name: "Edit" }).click();
+    const nameInput = screen.getByLabelText(/^Notification name/);
+    await user.clear(nameInput);
+    await user.type(nameInput, "Renamed Hook");
+    await user.click(screen.getByRole("button", { name: "Save notification" }));
+    await waitFor(() => expect(state.notifications[1].name).toBe("Renamed Hook"));
+    const patchCall = state.calls.find(
+      (call) =>
+        call.method === "PATCH" && call.path === `/api/notifications/${state.notifications[1].id}`,
+    );
+    expect(patchCall?.body).toEqual({ name: "Renamed Hook", enabled: true });
+
+    const renamedCard = await screen.findByTestId(`notification-${state.notifications[1].id}`);
+    await within(renamedCard).getByRole("button", { name: "Disable" }).click();
+    await waitFor(() => expect(state.notifications[1].enabled).toBe(false));
+    const disabledCard = await screen.findByTestId(`notification-${state.notifications[1].id}`);
+    await within(disabledCard).getByRole("button", { name: "Delete" }).click();
+    await waitFor(() => expect(state.notifications).toHaveLength(1));
+    expect(screen.queryByTestId(`notification-${state.notifications[0].id === 1 ? "100" : "1"}`)).not.toBeInTheDocument();
+  });
+
+  it("shows an error when a notification URL is rejected", async () => {
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    await screen.findByText("Existing alerts");
+    await user.type(screen.getByLabelText(/^Notification name/), "Bad Hook");
+    await user.type(screen.getByLabelText(/^Apprise URL/), "not-a-url");
+    await user.click(screen.getByRole("button", { name: "Add notification" }));
+    expect(await screen.findByText("Invalid Apprise notification URL")).toBeInTheDocument();
+  });
+});
+

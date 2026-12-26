@@ -2,52 +2,128 @@
 
 Converts 4K media to low-bitrate, universally compatible 1080p MP4 files for Plex.
 
-## Environment variables
+Optimizerr runs in two roles from the same codebase and Docker image:
+
+- **server** — scans media libraries, owns the SQLite database, schedules jobs, serves the web UI/API, enforces the global transfer limit, publishes results, and sends notifications.
+- **worker** — a small authenticated HTTP server that accepts one transcoding job at a time. Workers need no access to your media or output directories.
+
+The server always opens connections to workers. Workers are "unmapped": you only register their URL and API key in the UI.
+
+## Modes
+
+```sh
+python src/main.py server     # master controller + web UI
+python src/main.py worker     # transcoding worker HTTP API
+python src/main.py openapi    # print the combined OpenAPI document and exit
+```
+
+## Server configuration
+
+Server bootstrap settings come from environment variables (or a `.env` file). Runtime settings — the global transfer limit, workers, and Apprise notification targets — are managed through the web UI and stored in SQLite.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `libraries` | Yes | | Comma-separated absolute paths to media libraries. The last path segment is used as the library name. |
+| `libraries` | Yes | | Comma-separated absolute paths to media libraries. The last path segment is the library name. The server reads these paths directly. |
 | `output_dir` | Yes | | Absolute path to the directory where optimized files are written. |
-| `scan_interval_seconds` | No | `300` | Seconds to wait between library scans. |
-| `copy_bwlimit_kbps` | No | `20000` | Bandwidth limit for file copies, in KiB/s. |
-| `notification_urls` | No | | Comma-separated Apprise notification URLs, e.g. `mailtos://user:password@example.com?to=you@example.com`. |
-| `http_host` | No | `0.0.0.0` | Host interface for the readonly HTTP stats UI/API. |
-| `http_port` | No | `8080` | Port for the readonly HTTP stats UI/API. |
+| `data_dir` | No | `./data` | Directory for `optimizerr.db`. Use a local disk, not a network share (SQLite WAL). |
+| `scan_interval_seconds` | No | `300` | Seconds between library scans. |
+| `http_host` | No | `0.0.0.0` | Interface for the server UI/API. |
+| `http_port` | No | `8080` | Port for the server UI/API. |
 
-## HTTP stats
+**Upgrading from v1:** the v1 `copy_bwlimit_kbps` and `notification_urls` environment variables are no longer read and are ignored. Configure the global transfer limit and Apprise notification targets in the UI instead. Only existing optimized outputs in the output directory are still recognized to avoid re-transcoding them.
 
-The backend serves a readonly stats UI at `http://<host>:<http_port>/` and JSON data at `GET /api/stats`. It exposes the queued items and the current job (name, source path, state, progress, and ETA), and uses `copy_local`, `ffmpeg`, and `copy_remote` as job states.
+Advanced tunables (environment variables): `settle_seconds` (default `60`, how long a changed source must stay stable before reprocessing), `source_watch_interval_seconds` (`5`), `worker_poll_interval_seconds` (`2`), `worker_offline_threshold_seconds` (`15`), `worker_offline_grace_seconds` (`900`), and `max_processing_tries` (`3`).
 
-The OpenAPI 3.1 document is generated from the Python contract types in `src/stats.py`, served at `GET /openapi.json`, and can also be emitted directly with:
+## Worker configuration
 
-```sh
-python src/main.py openapi
-```
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `worker_api_key` | Yes | | API key required on every incoming worker HTTP request (`Authorization: Bearer <key>`). At least 8 characters. |
+| `worker_work_dir` | No | system temp `/optimizerr-worker` | Local scratch directory for in-flight jobs and restart recovery. |
+| `worker_host` | No | `0.0.0.0` | Interface for the worker HTTP API. |
+| `worker_port` | No | `8081` | Port for the worker HTTP API. |
+| `worker_name` | No | hostname | Informational name reported in status. |
 
-The Vite/React/TypeScript/Mantine frontend can be run independently with a mock backend:
-
-```sh
-cd frontend
-npm install
-npm run dev
-```
-
-To build and serve the production frontend with the mock backend:
+Start a worker:
 
 ```sh
-cd frontend
-npm run build
-cd ..
-python3 frontend/mock_server.py
+worker_api_key=change-me-worker-api-key worker_work_dir=/var/lib/optimizerr-worker \
+  python src/main.py worker
 ```
 
-The mock server accepts `--initial-jobs`, `--new-job-interval`, `--min-step-seconds`, and `--max-step-seconds` to control the simulated queue and job step durations.
+Then open the server UI, go to **Workers**, and add `http://<worker-host>:8081` with the same API key. The API key is write-only in the UI/API, and the worker rejects any request (including health/docs checks) that does not present it.
 
-Frontend types are generated from `frontend/openapi.json` with `npm run generate-api`; see `frontend/README.md` for details.
+## How jobs work
 
-## Tests
+1. The server scans libraries and runs `ffprobe` locally. Only 4K files become jobs.
+2. A job is dispatched to an idle, online, enabled worker as a unique **attempt**.
+3. The server uploads the source to the worker in 64 MiB checksummed chunks. Interrupted uploads resume from the last accepted chunk.
+4. The worker runs the fixed 1080p/HDR-capable ffmpeg profile and reports progress/status.
+5. The server downloads the result in bounded checksummed ranges, writes to a `.pending` file, verifies the source is still unchanged, then atomically renames it into `output_dir`.
+6. The server tells the worker to delete its copy after the database commit.
 
-The end-to-end tests require `ffmpeg` and `ffprobe`.
+### Global transfer limit
+
+One shared token bucket in the server covers **all** uploads and downloads between the server and workers, across every worker. Changes in the UI apply to active transfers. `0` means unlimited. Only one source upload runs at a time so a fast worker can start transcoding sooner; result downloads share the same bucket.
+
+### Source changes and deletion
+
+Source change detection is best-effort and uses only size and modified time; files are never hashed for change detection.
+
+- Active jobs are checked every few seconds and before each transfer chunk/publish.
+- If a source changes, the server tells the worker to kill ffmpeg and delete its files, discards pending output, then requeues the job after it has been stable for `settle_seconds`.
+- If a source disappears, the job is dropped and the worker is told to cancel. Recreating the file creates a new job.
+
+### Worker failures and recovery
+
+- The server polls every enabled worker's status. After `worker_offline_threshold_seconds` without a response the worker is marked offline and a notification is sent.
+- Its in-flight job is kept for `worker_offline_grace_seconds`; if the worker returns in time, work resumes. Otherwise the attempt is superseded and the job is requeued for another online worker.
+- Every attempt has a unique ID. Stale results from old workers are deleted when those workers reconnect.
+- Workers persist their active job to disk. After a worker restart, an incomplete upload resumes and an interrupted transcode restarts from the local source; completed results remain available for pickup.
+- After a server restart, the server reconciles active database attempts with worker status, resuming uploads/transcodes/downloads without starting over where possible.
+- Transport failures and offline reassignment do not count against the retry budget. Actual probe/ffmpeg failures count, with a maximum of `max_processing_tries` (default 3) automatic tries before a failed job waits for a manual **Retry**.
+
+## HTTP API and web UI
+
+The server serves the React UI at `http://<host>:<port>/`, its own OpenAPI document at `/openapi.json`, and the combined server+worker protocol document via `python src/main.py openapi`. The UI has three tabs:
+
+- **Dashboard** — active job cards with progress/ETA, workers, transfer limit, and queued/finished/failed lists with manual retry.
+- **Workers** — add/edit/delete/test/enable/disable workers. Worker API keys and Apprise URLs are never returned after saving.
+- **Settings** — configure the global transfer limit and Apprise notification targets (with a test button).
+
+The UI is intentionally open (no authentication) for trusted LAN use. All UI endpoints live under `/api/*`; worker endpoints live under `/v1/*`.
+
+## Database and migrations
+
+SQLite is accessed exclusively through SQLAlchemy 2.0 async ORM models in `src/optimizerr/db/models.py`. Alembic migrations live in `src/optimizerr/db/migrations/`.
+
+- The server upgrades its database automatically at startup by running Alembic migrations.
+- V2 has not been deployed yet, so the schema is currently represented by a single initial migration. Until V2 is in active use, schema changes should be folded into that migration instead of adding migration compatibility code.
+- A test (`test_alembic_schema_matches_orm_models`) fails if the ORM models drift from the migration chain.
+
+## Docker
+
+The image contains ffmpeg, the server, the built frontend and the worker mode.
+
+```sh
+docker build -t optimizerr .
+
+# Server (mount media and output; data volume must be local to the container)
+docker run -d --name optimizerr-server -p 8080:8080 \
+  -e libraries=/media/Movies -e output_dir=/output -e data_dir=/data \
+  -v /path/to/media:/media:ro -v /path/to/output:/output -v optimizerr-data:/data \
+  optimizerr
+
+# Worker (no media or output mounts required)
+docker run -d --name optimizerr-worker -p 8081:8081 \
+  -e worker_api_key=change-me-worker-api-key -e worker_work_dir=/work \
+  -v optimizerr-worker:/work \
+  optimizerr python -u src/main.py worker
+```
+
+## Development and tests
+
+Backend:
 
 ```sh
 python3 -m venv .venv
@@ -55,8 +131,23 @@ python3 -m venv .venv
 .venv/bin/python -m pytest
 ```
 
+The backend suite includes real-ffmpeg E2E tests covering scanning, HDR/SDR transcoding, skips, retries, notifications, source changes during transcode and upload, source deletion, worker failover/stale cleanup, worker and server restart recovery, the global transfer limit, worker protocol auth/chunk validation/resume, database migrations/schema checks, and serving the built frontend. `ffmpeg` and `ffprobe` must be installed.
+
+Frontend:
+
+```sh
+cd frontend
+npm ci
+npm run dev        # Vite with in-memory mock API
+npm test           # Vitest + Testing Library behavior tests
+npm run build
+npm run generate-api
+```
+
+`npm run generate-api` writes the gitignored `frontend/openapi.json` from `python src/main.py openapi` and regenerates `src/api/Api.ts`. CI runs `npm run api:check`, frontend tests/build, and the full backend suite.
+
 ## TODOs
 
-- [x] HTTP stats support
+- [ ] Authentication for the UI/API
 - [ ] Plex library scan on optimize finish
-- [ ] Queue bumping support over HTTP
+- [ ] Expose transcoding/filtering configuration options

@@ -12,14 +12,13 @@ const fromFile = process.argv.includes("--from-file");
 if (!fromFile) {
   const pythonCandidates = [
     process.env.PYTHON,
+    join(repoRoot, ".venv", "Scripts", "python.exe"),
     join(repoRoot, ".venv", "bin", "python"),
-    "python3",
   ].filter((candidate) => typeof candidate === "string" && candidate.length > 0);
+  const systemPython = process.platform === "win32" ? "python" : "python3";
 
   const python =
-    pythonCandidates.find(
-      (candidate) => candidate === "python3" || existsSync(candidate),
-    ) ?? "python3";
+    pythonCandidates.find((candidate) => existsSync(candidate)) ?? systemPython;
   const document = execFileSync(
     python,
     [join(repoRoot, "src", "main.py"), "openapi"],
@@ -29,10 +28,11 @@ if (!fromFile) {
 }
 
 mkdirSync(apiDir, { recursive: true });
-const generatedBinary = process.platform === "win32" ? "swagger-typescript-api.cmd" : "swagger-typescript-api";
+const swaggerCli = join(frontendDir, "node_modules", "swagger-typescript-api", "dist", "cli.mjs");
 execFileSync(
-  join(frontendDir, "node_modules", ".bin", generatedBinary),
+  process.execPath,
   [
+    swaggerCli,
     "generate",
     "-p",
     openapiPath,
