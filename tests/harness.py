@@ -157,6 +157,11 @@ class RunningUvicorn:
 
     def __init__(self, app: Any, host: str = "127.0.0.1", port: int = 0) -> None:
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if os.name != "nt":
+            # On POSIX a port with accepted connections still in TIME_WAIT cannot
+            # be rebound after a server/worker is restarted on the same port
+            # unless SO_REUSEADDR is set. (Windows does not need or want it.)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.socket.bind((host, port))
         self.socket.listen(2048)
         self.socket.setblocking(False)

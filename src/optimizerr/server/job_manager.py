@@ -36,7 +36,6 @@ from optimizerr.server.worker_pool import WorkerPool
 from optimizerr.shared.media import (
     MediaProbeInfo,
     format_size,
-    has_same_stem_video_sibling,
     output_candidates,
     pending_path_for,
     probe_media_file,
@@ -285,7 +284,6 @@ class JobManager:
         canonical, *legacy_names = output_candidates(
             self.settings.output_dir, library, source
         )
-        sibling = await asyncio.to_thread(has_same_stem_video_sibling, source)
 
         def _inspect() -> Path | None:
             try:
@@ -293,10 +291,10 @@ class JobManager:
                     return canonical
             except OSError:
                 pass
-            if sibling:
-                # Same-stem sources share the canonical name; never adopt the
-                # extension-bearing legacy name on their behalf.
-                return None
+            # Legacy names include the source's full name (e.g.
+            # "Movie.mkv - 1080p.mp4"), so they are unambiguous even when a
+            # same-stem sibling ("Movie.mp4") exists. v1 wrote these whenever a
+            # sibling was present; older development builds always used them.
             for candidate in legacy_names:
                 try:
                     if candidate.is_file() and candidate.stat().st_mtime_ns > media.mtime_ns:
