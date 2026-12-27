@@ -19,18 +19,20 @@ python src/main.py openapi    # print the combined OpenAPI document and exit
 
 ## Server configuration
 
-Server bootstrap settings come from environment variables (or a `.env` file). Runtime settings — the global transfer limit, workers, and Apprise notification targets — are managed through the web UI and stored in SQLite.
+Server bootstrap settings come from environment variables (or a `.env` file). Runtime settings — libraries, the output directory, the global transfer limit, workers, and Apprise notification targets — are managed through the web UI and stored in SQLite. The server runs with nothing configured yet and reports what is missing on the dashboard; files are picked up once a library and an output directory are saved.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `libraries` | Yes | | Comma-separated absolute paths to media libraries. The last path segment is the library name. The server reads these paths directly. |
-| `output_dir` | Yes | | Absolute path to the directory where optimized files are written. |
 | `data_dir` | No | `./data` | Directory for `optimizerr.db`. Use a local disk, not a network share (SQLite WAL). |
 | `scan_interval_seconds` | No | `300` | Seconds between library scans. |
 | `http_host` | No | `0.0.0.0` | Interface for the server UI/API. |
 | `http_port` | No | `8080` | Port for the server UI/API. |
 
-**Upgrading from v1:** the v1 `copy_bwlimit_kbps` and `notification_urls` environment variables are no longer read and are ignored. Configure the global transfer limit and Apprise notification targets in the UI instead. Existing optimized outputs at the clean target path are still recognized so they are not re-transcoded.
+**Libraries and the output directory** are added on the **Settings** tab. Paths are as seen by the server (use container paths in Docker). A library name defaults to the last path segment and decides its output folder name; it cannot be changed later. To change a path, remove the library and add it again (removing a library stops its active work and deletes its file and job history; files on disk are untouched). Library paths must be absolute existing readable directories, must not overlap each other, and the output directory must be writable and must not overlap a library. Multiple libraries with the same folder name (for example `/disk1/Movies` and `/disk2/Movies`) are allowed as long as they have different library names.
+
+**Upgrading from v1:** the v1 `libraries`, `output_dir`, `copy_bwlimit_kbps` and `notification_urls` environment variables are no longer read and are ignored. Add your libraries and output directory, and configure the global transfer limit and Apprise notification targets, in the UI instead. Existing optimized outputs at the clean target path are still recognized so they are not re-transcoded.
+
+The server writes a small `.optimizerr-output` marker file in the output directory. If the marker is missing or unreadable (for example an unmounted share), the directory is treated as unavailable: missing outputs are not re-queued, jobs wait in the queue with a visible reason, and nothing is published there until it returns.
 
 Advanced tunables (environment variables): `settle_seconds` (default `60`, how long a new or changed source must stay stable before it is processed), `source_watch_interval_seconds` (`5`), `worker_poll_interval_seconds` (`2`), `worker_offline_threshold_seconds` (`15`), `worker_offline_grace_seconds` (`900`), and `max_processing_tries` (`3`).
 
@@ -85,8 +87,10 @@ Source change detection is best-effort and uses only size and modified time; fil
 ### Output naming and conflicts
 
 - New jobs always target the clean path `output_dir/<library>/<relative path>/<stem> - 1080p.mp4`.
-- If a newer file already exists at the output path, it is adopted and the job is recorded as `skipped` (never redone). If an older file that the server does not own is there, or another live source owns the path, the job becomes `blocked` with an error logged once. It is rechecked every scan interval and finishes automatically once the path is free. A file that appears at the target while a result is downloading blocks the job at publish time instead of being overwritten.
-- Two sources with the same stem (for example `Movie.mkv` and `Movie.mp4`) both start, but only the first to publish owns the output; the other becomes `blocked`.
+- If a newer file already exists at the output path, it is adopted and the job is recorded as `skipped` (never redone). An output owned by an older revision of the source is only adopted when that revision had the same size and modified time, so a source that vanished and came back unchanged keeps its output while a replacement is processed again. If an older file that the server does not own is there, or another live source owns the path, the job becomes `blocked` with an error logged once. It is rechecked every scan interval and finishes automatically once the path is free. A file that appears at the target while a result is downloading blocks the job at publish time instead of being overwritten.
+- Two sources with the same stem (for example `Movie.mkv` and `Movie.mp4`) both start, but only the first to publish owns the output; the other becomes `blocked`. A same-stem sibling added later is blocked instead of adopting the first source's output.
+- Changing the output directory re-evaluates every live file against the new location: outputs already there (for example moved by you) are adopted as `skipped`, everything else is queued and written to the new directory. Active attempts are stopped and replaced. Move your existing optimized files first, or they will be transcoded again.
+- **Deleted optimized outputs are rebuilt.** On each full scan, a file whose latest job is `finished` (or an adopted `skipped` output it owns) and whose output file no longer exists is queued again for a new revision; the old job stays in history. Detection takes up to one scan interval plus the settle time. Deleting an output is therefore not a way to opt a file out. Deleting the source as well does not re-queue anything, files skipped for not being 4K are never re-queued, and a foreign file placed at the path is never overwritten (the job becomes `blocked`). This check is skipped while the output directory or the file's library is unavailable.
 
 ### Worker failures and recovery
 
@@ -95,15 +99,17 @@ Source change detection is best-effort and uses only size and modified time; fil
 - Every dispatched attempt has a unique ID stored on the job. Stale results from old workers are deleted when those workers reconnect.
 - Workers persist their active job to disk. After a worker restart, an incomplete upload resumes and an interrupted transcode restarts from the local source; completed results remain available for pickup.
 - After a server restart, the server reconciles active jobs with worker status, resuming uploads/transcodes/downloads without starting over where possible.
-- Transport failures, lost upload replies, offline reassignment and output-path conflicts do not count against the retry budget. Actual probe/ffmpeg failures count, with a maximum of `max_processing_tries` (default 3) automatic tries before a failed job waits for a manual **Retry**. A manual retry resets the budget and probes the file again.
+- Transport failures, lost upload replies, offline reassignment, worker connection changes and output-path conflicts do not count against the retry budget. Actual probe/ffmpeg failures count, with a maximum of `max_processing_tries` (default 3) automatic tries before a failed job waits for a manual **Retry**. A manual retry resets the budget and probes the file again.
+- Each download attempt uses its own pending file (`<output>.<attempt id>.pending`); orphaned pending files and interrupted publications are reconciled automatically after a restart, and changing a worker's URL or API key releases its in-flight attempt through the old connection before applying the change.
+- The server rejects cross-origin browser writes to `/api/*` (mismatched `Origin`/`Host` or `Sec-Fetch-Site: cross-site`), since the UI itself has no login.
 
 ## HTTP API and web UI
 
 The server serves the React UI at `http://<host>:<port>/`, its own OpenAPI document at `/openapi.json`, and the combined server+worker protocol document via `python src/main.py openapi`. The UI has three tabs:
 
-- **Dashboard** — active job cards with progress/ETA, workers, transfer limit, and queued/finished/errored lists with manual retry for failed jobs. Pending jobs are shown as queued; blocked jobs are shown under Errored with their reason. The finished list shows the 100 most recent finished jobs and the total count.
+- **Dashboard** — a setup banner when no library or output directory is configured or one is unavailable, active job cards with progress/ETA, workers, transfer limit, and queued/finished/errored lists with manual retry for failed jobs. Pending jobs are shown as queued with any waiting reason; blocked jobs are shown under Errored with their reason. The finished list shows the 100 most recent finished jobs and the total count (latest job per live file).
 - **Workers** — add/edit/delete/test/enable/disable workers. Worker API keys and Apprise URLs are never returned after saving.
-- **Settings** — configure the global transfer limit and Apprise notification targets (with a test button).
+- **Settings** — manage libraries and the output directory, configure the global transfer limit, and manage Apprise notification targets (with a test button).
 
 The UI is intentionally open (no authentication) for trusted LAN use. All UI endpoints live under `/api/*`; worker endpoints live under `/v1/*`.
 
@@ -114,7 +120,7 @@ SQLite is accessed exclusively through SQLAlchemy 2.0 async ORM models in `src/o
 - The server upgrades its database automatically at startup by running Alembic migrations.
 - V2 has not been deployed yet, so the schema is currently represented by a single initial migration. Until V2 is in active use, schema changes should be folded into that migration instead of adding migration compatibility code.
 - A test (`test_alembic_schema_matches_orm_models`) fails if the ORM models drift from the migration chain.
-- Tables: `media_files` (file facts, `revision`, `handled_revision`, `deleted_at_epoch`), `jobs` (one row per file revision: source snapshot, `output_path`, `owns_output`, state, failure count, run-after time, `attempt_id`, `worker_id`), `workers`, `notification_targets` and `app_settings`. There is no separate attempts table; an attempt is one execution of a job, identified by the job's `attempt_id`.
+- Tables: `libraries` (name, path), `media_files` (library, relative path, file facts, `revision`, `handled_revision`, `deleted_at_epoch`), `jobs` (one row per file revision: source snapshot, `output_path`, `owns_output`, `publish_size_bytes` for interrupted-publication recovery, state, failure count, run-after time, `attempt_id`, `worker_id`), `workers`, `notification_targets` and `app_settings` (transfer limit and output directory). There is no separate attempts table; an attempt is one execution of a job, identified by the job's `attempt_id`.
 
 ## Docker
 
@@ -123,9 +129,10 @@ The image contains ffmpeg, the server, the built frontend and the worker mode.
 ```sh
 docker build -t optimizerr .
 
-# Server (mount media and output; data volume must be local to the container)
+# Server (mount media and output; data volume must be local to the container).
+# Then add the container paths (/media/Movies, /output) on the Settings tab.
 docker run -d --name optimizerr-server -p 8080:8080 \
-  -e libraries=/media/Movies -e output_dir=/output -e data_dir=/data \
+  -e data_dir=/data \
   -v /path/to/media:/media:ro -v /path/to/output:/output -v optimizerr-data:/data \
   optimizerr
 
@@ -146,7 +153,7 @@ python3 -m venv .venv
 .venv/bin/python -m pytest
 ```
 
-The backend suite includes real-ffmpeg E2E tests covering scanning, HDR/SDR transcoding, skips, retries, notifications, source changes during transcode and upload, source deletion, an unavailable library root, keeping old outputs until replacement, foreign files at the output path, lost upload replies, worker failover/stale cleanup, worker and server restart recovery, crash recovery of an unhandled file revision, the global transfer limit, worker protocol auth/chunk validation/resume, database migrations/schema checks, and serving the built frontend. `ffmpeg` and `ffprobe` must be installed.
+The backend suite includes real-ffmpeg E2E tests covering scanning, HDR/SDR transcoding, skips, retries and retry exhaustion, notifications, source changes during transcode and upload, source deletion, an unavailable library root, keeping old outputs until replacement, foreign files at the output path, lost upload replies, worker failover/stale cleanup and connection changes, worker and server restart recovery, crash recovery of unhandled revisions and interrupted publications, the global transfer limit, per-attempt pending files, library/output-directory management and validation, rebuilding deleted outputs, the output-share mount guard, cross-origin write protection, worker protocol auth/chunk validation/resume, database migrations/schema checks, and serving the built frontend. `ffmpeg` and `ffprobe` must be installed.
 
 Frontend:
 
