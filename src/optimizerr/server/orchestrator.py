@@ -2,18 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from pathlib import Path
+
+from sqlalchemy.exc import IntegrityError
 
 from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager
+from optimizerr.db.models import Library
 from optimizerr.server.file_scanner import FileScanner
 from optimizerr.server.job_manager import JobManager
 from optimizerr.server.notifications import NotificationService
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.server.state import RuntimeState, WorkerRuntime
 from optimizerr.server.stats_service import StatsService
+from optimizerr.server.storage import LibraryInfo, StorageConfig
 from optimizerr.server.worker_client import WorkerClient
 from optimizerr.server.worker_pool import WorkerPool
 from optimizerr.shared.models import StatsResponseContract, WorkerContract
+
+
+class LibraryNameConflict(Exception):
+    """A library with the same name already exists."""
 
 
 class Orchestrator:
@@ -37,18 +46,22 @@ class Orchestrator:
         self.notifications = notifications
         self.client = WorkerClient()
         self.state = RuntimeState()
+        self.storage = StorageConfig()
         self.worker_pool = WorkerPool(db, settings, self.state, self.client, notifications)
         self.jobs = JobManager(
             settings,
             db,
             self.state,
+            self.storage,
             self.worker_pool,
             notifications,
             self.client,
             limiter,
         )
         self.worker_pool.on_workers_changed = self.jobs.wake
-        self.scanner = FileScanner(settings, db, self.state, self.jobs)
+        self.scanner = FileScanner(
+            settings, db, self.state, self.storage, self.jobs
+        )
         self.stats_service = StatsService(db, self.state, limiter, self.worker_pool)
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -57,6 +70,7 @@ class Orchestrator:
         return self.state.workers
 
     async def start(self) -> None:
+        await self.storage.load(self.db)
         await self.worker_pool.sync_from_db()
         await self.jobs.recover()
         self._tasks = [
@@ -89,11 +103,56 @@ class Orchestrator:
     async def detach_worker(self, worker_id: int) -> None:
         await self.jobs.worker_removed(worker_id)
 
+    async def begin_worker_connection_change(self, worker_id: int) -> None:
+        """Pause dispatches and finish active work through the old connection."""
+        runtime = self.state.workers.get(worker_id)
+        if runtime is None:
+            return
+        runtime.updating = True
+        await self.jobs.release_worker_attempts(
+            worker_id, f"Worker {runtime.name} connection settings changed"
+        )
+
+    async def finish_worker_connection_change(self, worker_id: int) -> None:
+        runtime = self.state.workers.get(worker_id)
+        if runtime is not None:
+            runtime.online = False
+            runtime.status = None
+            runtime.last_ok = None
+            runtime.last_seen_at = None
+            runtime.protocol_ok = None
+            runtime.last_error = None
+            runtime.updating = False
+        await self.worker_pool.sync_from_db()
+        self.jobs.wake()
+
     async def retry_job(self, job_id: int) -> bool:
         return await self.jobs.retry_job(job_id)
 
     async def scan_once(self) -> int:
         return await self.scanner.scan_once()
+
+    async def add_library(self, name: str, path: Path) -> LibraryInfo:
+        async with self.state.state_lock:
+            async with self.db.session() as session:
+                row = Library(name=name, path=str(path))
+                session.add(row)
+                try:
+                    await session.commit()
+                except IntegrityError as exc:
+                    raise LibraryNameConflict(str(exc)) from exc
+                await session.refresh(row)
+                info = LibraryInfo(id=row.id, name=row.name, path=Path(row.path))
+            self.storage.libraries[info.id] = info
+        self.scanner.request_scan()
+        self.jobs.wake()
+        return info
+
+    async def remove_library(self, library_id: int) -> bool:
+        return await self.jobs.remove_library(library_id)
+
+    async def set_output_dir(self, path: Path) -> None:
+        await self.jobs.change_output_dir(path)
 
     def worker_contract(self, runtime: WorkerRuntime) -> WorkerContract:
         return self.worker_pool.contract(runtime)

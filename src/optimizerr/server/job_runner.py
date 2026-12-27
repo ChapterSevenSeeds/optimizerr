@@ -4,7 +4,9 @@ import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from optimizerr.server.filesystem import safe_unlink
 from optimizerr.server.transfers import ResultTransfer, SourceTransfer
+from optimizerr.shared.media import pending_path_for
 from optimizerr.server.state import (
     AttemptInfo,
     AttemptRequeue,
@@ -58,7 +60,12 @@ class JobRunner:
             # pass cancels this job and schedules a new one for the new revision.
             pass
         except SourceMissingDuringJob:
-            await self.manager.record_file_deleted(info.file_id)
+            status = await self.manager.record_file_deleted(info.file_id)
+            if status == "unavailable":
+                # The library vanished: requeue instead of leaving the job active.
+                await self.manager.release(
+                    info.attempt_id, "Source deletion could not be confirmed"
+                )
         except AttemptRequeue as exc:
             await self.manager.release(
                 info.attempt_id, exc.reason, avoid_worker_id=exc.avoid_worker_id
@@ -111,6 +118,10 @@ class JobRunner:
                 continue
             if job_status is None:
                 runtime = self.manager.worker_pool.runtime_for(info.worker_id)
+                # A lost worker job is encoded again; discard any partial result.
+                await asyncio.to_thread(
+                    safe_unlink, pending_path_for(info.output_path, info.attempt_id)
+                )
                 try:
                     await self.client.create_job(
                         runtime.url, runtime.api_key, info.attempt_id, self._job_spec(info)
@@ -122,6 +133,11 @@ class JobRunner:
                     raise AttemptRequeue(str(exc), avoid_worker_id=info.worker_id) from exc
                 except WorkerAuthError as exc:
                     raise WorkerJobFailed(str(exc)) from exc
+                except WorkerConnectionError:
+                    # The worker may have accepted the job before the reply was
+                    # lost; re-poll status and retry with the same attempt id.
+                    await asyncio.sleep(0.5)
+                    continue
                 continue
             if job_status.state == "failed":
                 raise WorkerJobFailed(job_status.error_string or "Worker reported job failure")

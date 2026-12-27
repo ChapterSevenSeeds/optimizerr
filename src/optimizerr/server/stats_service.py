@@ -52,32 +52,44 @@ class StatsService:
                 .group_by(Job.file_id)
                 .subquery()
             )
-            latest_jobs = (
+            latest_join = (
+                select(Job, MediaFile)
+                .join(latest_ids, Job.id == latest_ids.c.max_id)
+                .join(MediaFile, Job.file_id == MediaFile.id)
+            )
+            # Skipped and cancelled jobs are history: they still count as the
+            # latest job so an older finished job never resurfaces, but they are
+            # not shown on the dashboard.
+            active_rows = (
                 await session.execute(
-                    select(Job, MediaFile)
-                    .join(latest_ids, Job.id == latest_ids.c.max_id)
-                    .join(MediaFile, Job.file_id == MediaFile.id)
-                    .order_by(Job.id.desc())
+                    latest_join.where(
+                        Job.state.notin_(("skipped", "cancelled", "finished"))
+                    ).order_by(Job.id.desc())
                 )
             ).all()
-            finished_ids = [job.id for job, _ in latest_jobs if job.state == "finished"]
-            visible_finished = set(finished_ids[:FINISHED_JOB_LIMIT])
+            finished_rows = (
+                await session.execute(
+                    latest_join.where(Job.state == "finished")
+                    .order_by(Job.id.desc())
+                    .limit(FINISHED_JOB_LIMIT)
+                )
+            ).all()
             total_finished = (
                 await session.execute(
-                    select(func.count()).select_from(Job).where(Job.state == "finished")
+                    select(func.count())
+                    .select_from(Job)
+                    .join(latest_ids, Job.id == latest_ids.c.max_id)
+                    .where(Job.state == "finished")
                 )
             ).scalar_one()
             worker_rows = (await session.execute(select(Worker))).scalars().all()
             worker_names: dict[int, str] = {worker.id: worker.name for worker in worker_rows}
             contracts: list[JobContract] = []
-            for job, media in latest_jobs:
-                # Skipped and cancelled jobs are history: they still count as the
-                # latest job so an older finished job never resurfaces, but they
-                # are not shown on the dashboard.
-                if job.state in ("skipped", "cancelled"):
-                    continue
-                if job.state == "finished" and job.id not in visible_finished:
-                    continue
+            for job, media in sorted(
+                [*active_rows, *finished_rows],
+                key=lambda pair: pair[0].id,
+                reverse=True,
+            ):
                 contracts.append(
                     JobContract(
                         id=job.id,

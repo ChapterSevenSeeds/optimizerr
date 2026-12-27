@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from optimizerr import __version__
@@ -15,6 +17,7 @@ from optimizerr.server.api import (
     jobs_router,
     notifications_router,
     settings_router,
+    storage_router,
     workers_router,
 )
 from optimizerr.server.notifications import NotificationService
@@ -54,11 +57,41 @@ def create_server_app(
 
     app = FastAPI(title="Optimizerr Server API", version=__version__, lifespan=lifespan)
 
+    @app.middleware("http")
+    async def reject_cross_origin_mutations(request: Request, call_next):
+        # The UI has no login (trusted LAN), so a malicious website visited by a
+        # LAN user must not be able to trigger writes with a form POST.
+        if request.url.path.startswith("/api/") and request.method not in (
+            "GET",
+            "HEAD",
+            "OPTIONS",
+        ):
+            site = request.headers.get("sec-fetch-site")
+            origin = request.headers.get("origin")
+            if site == "cross-site":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-origin request rejected"},
+                )
+            if origin is not None:
+                host = request.headers.get("host")
+                try:
+                    origin_host = urlsplit(origin).netloc.lower()
+                except ValueError:
+                    origin_host = ""
+                if host is None or origin_host != host.lower():
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-origin request rejected"},
+                    )
+        return await call_next(request)
+
     @app.get("/api/health", operation_id="serverHealth", response_model=MessageResponse)
     def health() -> MessageResponse:
         return MessageResponse(message="ok")
 
     app.include_router(settings_router)
+    app.include_router(storage_router)
     app.include_router(workers_router)
     app.include_router(notifications_router)
     app.include_router(jobs_router)

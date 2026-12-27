@@ -17,17 +17,23 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, select
 
 from optimizerr.config import ServerSettings, WorkerSettings
-from optimizerr.db import AppSettings, Base, DatabaseManager, NotificationTarget, Worker
+from optimizerr.db import AppSettings, Base, DatabaseManager, Library, NotificationTarget, Worker
 from optimizerr.db.database import sync_database_url
+from optimizerr.server.app import DEFAULT_FRONTEND_DIR
+from optimizerr.server.job_manager import _resolve_publish_intent_files
 from optimizerr.server.notifications import mask_apprise_url
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.shared.media import (
     canonical_output_path,
     is_video_file,
+    pending_attempt_id,
+    pending_path_for,
     probe_media_file,
 )
+from optimizerr.shared.models import WorkerJobSpec
 from optimizerr.shared.progress import FfmpegProgressParser, progress_contract
 from optimizerr.worker.app import create_worker_app
+from optimizerr.worker.job import WorkerJobRuntime
 from tests.harness import REPO_ROOT, SRC_DIR, RunningUvicorn
 
 
@@ -64,6 +70,78 @@ async def test_rate_limiter_unlimited_and_live_update() -> None:
     assert time.monotonic() - started < 0.1
 
 
+async def test_rate_limiter_live_update_wakes_waiting_transfer() -> None:
+    limiter = TransferRateLimiter(1)  # 1 KiB/s
+    waiter = asyncio.create_task(limiter.acquire(256 * 1024))  # would wait 256 seconds
+    await asyncio.sleep(0.1)
+    assert not waiter.done()
+    started = time.monotonic()
+    await limiter.set_limit_kbps(0)
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert time.monotonic() - started < 0.5
+
+    # Lowering the rate also recomputes from the remaining bytes.
+    limiter2 = TransferRateLimiter(256)
+    waiting = asyncio.create_task(limiter2.acquire(64 * 1024))
+    await asyncio.sleep(0.1)
+    started = time.monotonic()
+    await limiter2.set_limit_kbps(64)
+    await asyncio.wait_for(waiting, timeout=3.0)
+    elapsed = time.monotonic() - started
+    # ~25.6 KiB were paid at the old rate; the remaining ~38.4 KiB take ~0.6s.
+    assert 0.4 <= elapsed < 2.0, elapsed
+
+
+def test_pending_paths_and_publish_intent_resolution(tmp_path: Path) -> None:
+    attempt = "0123456789abcdef0123456789abcdef"
+    output = tmp_path / "out" / "Movie - 1080p.mp4"
+    output.parent.mkdir(parents=True)
+    pending = pending_path_for(output, attempt)
+    assert pending.name == f"Movie - 1080p.mp4.{attempt}.pending"
+    assert pending_attempt_id(pending) == attempt
+    assert pending_attempt_id(tmp_path / "Movie - 1080p.mp4.pending") is None
+    assert pending_attempt_id(tmp_path / "other.pending") is None
+
+    target = tmp_path / "target.mp4"
+    # Rename happened before the crash: target has the expected size.
+    target.write_bytes(b"0123456789")
+    assert _resolve_publish_intent_files(target, pending, 10) == "finish"
+    # Nothing was moved yet: resume normally.
+    pending.write_bytes(b"0123456789")
+    assert _resolve_publish_intent_files(target, pending, 10) == "clear"
+    target.unlink()
+    assert _resolve_publish_intent_files(target, pending, 10) == "clear"
+    # A zero-byte placeholder claimed by the fallback path is completed.
+    target.write_bytes(b"")
+    assert _resolve_publish_intent_files(target, pending, 10) == "finish"
+    assert target.read_bytes() == b"0123456789" and not pending.exists()
+    # Same file (interrupted hard link) is finished and the pending name removed.
+    os.link(target, pending)
+    assert _resolve_publish_intent_files(target, pending, 10) == "finish"
+    assert not pending.exists() and target.exists()
+    # A foreign non-empty file is never treated as ours.
+    pending.write_bytes(b"0123456789")
+    target.write_bytes(b"foreign")
+    assert _resolve_publish_intent_files(target, pending, 10) == "clear"
+
+
+def test_worker_source_append_recreates_missing_file(tmp_path: Path) -> None:
+    spec = WorkerJobSpec(
+        source_size_bytes=4,
+        source_mtime_ns=1,
+        duration_seconds=1.0,
+        is_hdr=False,
+    )
+    runtime = WorkerJobRuntime(attempt_id="abc123", spec=spec, directory=tmp_path)
+    assert not runtime.source_path.exists()
+    runtime.append_source_chunk(0, b"abcd")
+    assert runtime.source_path.read_bytes() == b"abcd"
+
+
+def test_frontend_default_dir_is_repo_frontend_dist() -> None:
+    assert DEFAULT_FRONTEND_DIR.resolve() == (REPO_ROOT / "frontend" / "dist").resolve()
+
+
 def test_probe_and_media_naming_rules(tmp_path: Path, video_4k_sdr: Path, video_4k_hdr: Path, video_1080p: Path) -> None:
     sdr = probe_media_file(video_4k_sdr)
     hdr = probe_media_file(video_4k_hdr)
@@ -78,7 +156,7 @@ def test_probe_and_media_naming_rules(tmp_path: Path, video_4k_sdr: Path, video_
     source = library / "Folder" / "Movie.mkv"
     source.parent.mkdir()
     source.write_bytes(b"x")
-    candidate = canonical_output_path(tmp_path / "out", library, source)
+    candidate = canonical_output_path(tmp_path / "out", "Movies", library, source)
     assert candidate == (tmp_path / "out" / "Movies" / "Folder" / "Movie - 1080p.mp4").resolve()
 
     # Video detection uses an explicit extension list, independent of the OS MIME database.
@@ -91,7 +169,7 @@ def test_probe_and_media_naming_rules(tmp_path: Path, video_4k_sdr: Path, video_
     # Same-stem sources share the one clean output name.
     sibling = source.with_suffix(".mp4")
     sibling.write_bytes(b"y")
-    assert canonical_output_path(tmp_path / "out", library, sibling) == candidate
+    assert canonical_output_path(tmp_path / "out", "Movies", library, sibling) == candidate
 
 
 def test_progress_contract_and_ffmpeg_parser() -> None:
@@ -116,8 +194,10 @@ async def test_database_migrations_seed_default_settings_once(tmp_path: Path) ->
         async with db.session() as session:
             settings = await session.get(AppSettings, 1)
             assert settings is not None and settings.transfer_limit_kbps == 20000
+            assert settings.output_dir is None
             targets = (await session.execute(select(NotificationTarget))).scalars().all()
             assert targets == []
+            assert (await session.execute(select(Library))).scalars().all() == []
             assert len((await session.execute(select(Worker))).scalars().all()) == 0
             settings.transfer_limit_kbps = 4321
             await session.commit()
@@ -136,22 +216,32 @@ async def test_database_migrations_seed_default_settings_once(tmp_path: Path) ->
 
 
 def test_config_validation_and_masked_urls(tmp_path: Path) -> None:
-    library = tmp_path / "Movies"
-    library.mkdir()
-    output = tmp_path / "out"
-    output.mkdir()
     settings = ServerSettings.model_validate(
         {
-            "libraries": f"{library}",
-            "output_dir": str(output),
+            "libraries": f"{tmp_path / 'ignored'}",
+            "output_dir": str(tmp_path / "ignored-output"),
             "data_dir": str(tmp_path / "data"),
         }
     )
-    assert settings.libraries == [library]
+    # Libraries and the output directory are managed in the UI/database now;
+    # leftover environment variables are ignored.
+    assert not hasattr(settings, "libraries")
+    assert not hasattr(settings, "output_dir")
     assert not hasattr(settings, "copy_bwlimit_kbps")
     assert not hasattr(settings, "notification_urls")
-    with pytest.raises(ValueError):
-        ServerSettings(libraries=[tmp_path / "missing"], output_dir=output, data_dir=tmp_path / "data")
+    for invalid in ({"scan_interval_seconds": 0}, {"scan_interval_seconds": -5}):
+        with pytest.raises(ValueError):
+            ServerSettings.model_validate({"data_dir": tmp_path / "data", **invalid})
+    for field in (
+        "settle_seconds",
+        "source_watch_interval_seconds",
+        "worker_poll_interval_seconds",
+        "worker_offline_threshold_seconds",
+        "worker_offline_grace_seconds",
+        "max_processing_tries",
+    ):
+        with pytest.raises(ValueError):
+            ServerSettings.model_validate({"data_dir": tmp_path / "data", field: 0})
     with pytest.raises(ValueError):
         WorkerSettings(worker_api_key="short")
 
@@ -331,7 +421,7 @@ def test_cli_parse_modes_and_openapi_emits_combined_document_without_env() -> No
         parse_cli_args([])
 
     env = os.environ.copy()
-    for name in ("libraries", "output_dir", "data_dir", "worker_api_key", "worker_work_dir"):
+    for name in ("data_dir", "worker_api_key", "worker_work_dir"):
         env.pop(name, None)
     result = subprocess.run(
         [sys.executable, str(SRC_DIR / "main.py"), "openapi"],

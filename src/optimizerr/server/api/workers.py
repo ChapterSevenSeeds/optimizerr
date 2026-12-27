@@ -82,16 +82,38 @@ async def update_worker(
         worker = await session.get(Worker, worker_id)
         if worker is None:
             raise HTTPException(status_code=404, detail="Worker not found")
-        if payload.name is not None:
-            worker.name = payload.name.strip()
-        if payload.url is not None:
-            worker.url = validate_worker_url(payload.url)
-        if payload.api_key is not None and payload.api_key.strip():
-            worker.api_key = payload.api_key.strip()
-        if payload.enabled is not None:
-            worker.enabled = payload.enabled
-        await session.commit()
-    await orchestrator.sync_workers_from_db()
+        new_url = validate_worker_url(payload.url) if payload.url is not None else worker.url
+        new_key = (
+            payload.api_key.strip()
+            if payload.api_key is not None and payload.api_key.strip()
+            else worker.api_key
+        )
+        connection_changed = new_url != worker.url or new_key != worker.api_key
+
+    if connection_changed:
+        # Stop dispatching and release active work through the old connection
+        # BEFORE the new URL/key reach the database, since the health loop polls
+        # from the database every cycle.
+        await orchestrator.begin_worker_connection_change(worker_id)
+    try:
+        async with db.session() as session:
+            worker = await session.get(Worker, worker_id)
+            if worker is None:
+                raise HTTPException(status_code=404, detail="Worker not found")
+            if payload.name is not None:
+                worker.name = payload.name.strip()
+            if payload.url is not None:
+                worker.url = new_url
+            if payload.api_key is not None and payload.api_key.strip():
+                worker.api_key = new_key
+            if payload.enabled is not None:
+                worker.enabled = payload.enabled
+            await session.commit()
+    finally:
+        if connection_changed:
+            await orchestrator.finish_worker_connection_change(worker_id)
+        else:
+            await orchestrator.sync_workers_from_db()
     runtime = orchestrator.workers.get(worker_id)
     if runtime is None:
         raise HTTPException(status_code=404, detail="Worker not found")

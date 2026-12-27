@@ -144,7 +144,7 @@ class ResultTransfer:
         on_progress: ProgressSink,
         check_source: SourceCheck,
     ) -> Path:
-        pending_path = pending_path_for(info.output_path)
+        pending_path = pending_path_for(info.output_path, info.attempt_id)
         pending_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             offset = pending_path.stat().st_size if pending_path.exists() else 0

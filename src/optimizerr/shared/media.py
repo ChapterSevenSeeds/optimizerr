@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ HDR_FILTER = (
     "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 )
 SDR_FILTER = "scale=1920:-2"
+PROBE_TIMEOUT_SECONDS = 120
 
 # Explicit list: mimetypes misses containers such as .mkv depending on the OS
 # MIME database (Python has no built-in entry for it, and slim containers ship
@@ -61,15 +63,29 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes} B ({num_bytes} bytes)"
 
 
-def canonical_output_path(output_dir: Path, library: Path, source: Path) -> Path:
+def canonical_output_path(
+    output_dir: Path, library_name: str, library_root: Path, source: Path
+) -> Path:
     """The one clean Plex-friendly output path for a source file."""
-    relative_parent = source.relative_to(library).parent
-    base = output_dir / library.name / relative_parent
+    relative_parent = source.relative_to(library_root).parent
+    base = output_dir / library_name / relative_parent
     return (base / f"{source.stem} - 1080p.mp4").resolve()
 
 
-def pending_path_for(output_path: Path) -> Path:
-    return output_path.with_name(f"{output_path.name}.pending")
+PENDING_FILE_RE = re.compile(
+    r"^(?P<name>.+ - 1080p\.mp4)\.(?P<attempt>[0-9a-f]{32})\.pending$"
+)
+
+
+def pending_path_for(output_path: Path, attempt_id: str) -> Path:
+    """Each attempt downloads into its own pending file."""
+    return output_path.with_name(f"{output_path.name}.{attempt_id}.pending")
+
+
+def pending_attempt_id(path: Path) -> str | None:
+    """Return the attempt id of one of our pending files, else None."""
+    match = PENDING_FILE_RE.match(path.name)
+    return match.group("attempt") if match else None
 
 
 @dataclass(frozen=True)
@@ -94,6 +110,7 @@ def probe_media_file(source: Path) -> MediaProbeInfo:
         check=True,
         capture_output=True,
         text=True,
+        timeout=PROBE_TIMEOUT_SECONDS,
     )
     info = json.loads(result.stdout)
     format_info = info.get("format") or {}

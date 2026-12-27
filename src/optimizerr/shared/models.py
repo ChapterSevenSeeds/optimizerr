@@ -85,6 +85,28 @@ class SettingsContract(BaseModel):
     transfer_limit_kbps: int = Field(ge=0, description="Global transfer limit in KiB/s. 0 means unlimited.")
 
 
+class LibraryContract(BaseModel):
+    id: int
+    name: str
+    path: str
+    available: bool
+
+
+class LibraryCreate(BaseModel):
+    path: str = Field(min_length=1, max_length=4000)
+    name: str | None = Field(default=None, max_length=255)
+
+
+class OutputDirectoryContract(BaseModel):
+    path: str | None = None
+    configured: bool
+    available: bool
+
+
+class OutputDirectoryUpdate(BaseModel):
+    path: str = Field(min_length=1, max_length=4000)
+
+
 class NotificationContract(BaseModel):
     id: int
     name: str

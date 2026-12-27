@@ -30,6 +30,7 @@ class WorkerRuntime:
     last_error: str | None = None
     protocol_ok: bool | None = None
     cooldown_until: float = 0.0
+    updating: bool = False
 
 
 @dataclass

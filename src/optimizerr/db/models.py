@@ -22,6 +22,23 @@ class AppSettings(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transfer_limit_kbps: Mapped[int] = mapped_column(Integer, nullable=False, default=20000)
+    output_dir: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Library(Base):
+    __tablename__ = "libraries"
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_libraries_name"),
+        UniqueConstraint("path", name="uq_libraries_path"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255, collation="NOCASE"), nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+
+    media_files: Mapped[list[MediaFile]] = relationship(
+        back_populates="library", passive_deletes=True
+    )
 
 
 class NotificationTarget(Base):
@@ -52,11 +69,13 @@ class MediaFile(Base):
 
     __tablename__ = "media_files"
     __table_args__ = (
-        UniqueConstraint("library_name", "relative_path", name="uq_media_files_identity"),
+        UniqueConstraint("library_id", "relative_path", name="uq_media_files_identity"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    library_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    library_id: Mapped[int] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), nullable=False
+    )
     relative_path: Mapped[str] = mapped_column(Text, nullable=False)
     source_path: Mapped[str] = mapped_column(Text, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -65,6 +84,7 @@ class MediaFile(Base):
     handled_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     deleted_at_epoch: Mapped[float | None] = mapped_column(Float, nullable=True)
 
+    library: Mapped[Library] = relationship(back_populates="media_files")
     jobs: Mapped[list[Job]] = relationship(back_populates="media_file")
 
 
@@ -93,6 +113,7 @@ class Job(Base):
     is_hdr: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     output_path: Mapped[str] = mapped_column(Text, nullable=False)
     owns_output: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    publish_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
     failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_string: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -108,4 +129,4 @@ class Job(Base):
 
 
 ACTIVE_JOB_STATES = ("uploading", "transcoding", "downloading")
-IN_FLIGHT_JOB_STATES = ("pending", *ACTIVE_JOB_STATES)
+IN_FLIGHT_JOB_STATES = ("pending", "queued", *ACTIVE_JOB_STATES)

@@ -23,6 +23,8 @@ class Transcoder:
         process: asyncio.subprocess.Process | None = None
         stderr_chunks: list[bytes] = []
         try:
+            if job.shutting_down:
+                return
             command = build_ffmpeg_command(
                 job.source_path,
                 job.result_temp_path,
@@ -34,6 +36,15 @@ class Transcoder:
                 stderr=asyncio.subprocess.PIPE,
             )
             job.process = process
+            if job.shutting_down:
+                # Cancellation/shutdown arrived while the process was starting;
+                # nobody else could see it yet, so terminate it here.
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+                return
             assert process.stdout is not None and process.stderr is not None
 
             async def read_stderr() -> None:

@@ -123,7 +123,7 @@ class WorkerPool:
 
     async def _poll_worker(self, worker_id: int) -> None:
         runtime = self.state.workers.get(worker_id)
-        if runtime is None:
+        if runtime is None or runtime.updating:
             return
         try:
             status = await self.client.get_status(runtime.url, runtime.api_key, timeout=2.0)

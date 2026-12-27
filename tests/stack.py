@@ -38,20 +38,43 @@ class Stack:
         self.workers: dict[str, RunningUvicorn] = {}
         self.api_keys: dict[str, str] = {}
         self.worker_ports: dict[str, int] = {}
+        self.storage_configured = False
 
     def server_settings(self, **overrides: Any) -> ServerSettings:
         values = {**FAST_SERVER_DEFAULTS, **overrides}
-        return ServerSettings(
-            libraries=[self.library],
-            output_dir=self.output_dir,
-            data_dir=self.data_dir,
-            **values,
-        )
+        return ServerSettings(data_dir=self.data_dir, **values)
 
-    def start_server(self, *, frontend_dir: Path | None = None, **overrides: Any) -> str:
+    def configure_storage(
+        self, *, library_name: str = "Movies", configure_output: bool = True
+    ) -> None:
+        assert self.server is not None
+        response = httpx.post(
+            f"{self.server.url}/api/libraries",
+            json={"name": library_name, "path": str(self.library)},
+            timeout=10,
+        )
+        response.raise_for_status()
+        if configure_output:
+            response = httpx.put(
+                f"{self.server.url}/api/output-directory",
+                json={"path": str(self.output_dir)},
+                timeout=10,
+            )
+            response.raise_for_status()
+        self.storage_configured = True
+
+    def start_server(
+        self,
+        *,
+        frontend_dir: Path | None = None,
+        configure: bool = True,
+        **overrides: Any,
+    ) -> str:
         settings = self.server_settings(**overrides)
         app = create_server_app(settings, frontend_dir=frontend_dir)
         self.server = RunningUvicorn(app)
+        if configure and not self.storage_configured:
+            self.configure_storage()
         return self.server.url
 
     def stop_server(self) -> None:

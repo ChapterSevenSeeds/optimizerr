@@ -84,7 +84,8 @@ class WorkerJobRuntime:
         temp.replace(self.manifest_path)
 
     def append_source_chunk(self, offset: int, data: bytes) -> None:
-        with self.source_path.open("r+b") as handle:
+        mode = "r+b" if self.source_path.exists() else "w+b"
+        with self.source_path.open(mode) as handle:
             handle.seek(offset)
             handle.truncate(offset)
             handle.write(data)

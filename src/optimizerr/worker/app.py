@@ -175,6 +175,16 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
         "/v1/jobs/{attempt_id}/source",
         operation_id="workerUploadSourceChunk",
         response_model=WorkerUploadResponse,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/octet-stream": {
+                        "schema": {"type": "string", "format": "binary"}
+                    }
+                },
+            }
+        },
     )
     async def upload_source_chunk(
         attempt_id: str,
@@ -208,9 +218,24 @@ def create_worker_app(settings: WorkerSettings | None = None) -> FastAPI:
     @app.get(
         "/v1/jobs/{attempt_id}/result",
         operation_id="workerDownloadResultChunk",
+        response_class=Response,
         responses={
-            200: {"content": {"application/octet-stream": {}}},
-            206: {"content": {"application/octet-stream": {}}},
+            200: {
+                "description": "Result chunk",
+                "content": {
+                    "application/octet-stream": {
+                        "schema": {"type": "string", "format": "binary"}
+                    }
+                },
+            },
+            206: {
+                "description": "Result range chunk",
+                "content": {
+                    "application/octet-stream": {
+                        "schema": {"type": "string", "format": "binary"}
+                    }
+                },
+            },
         },
     )
     async def download_result_chunk(
