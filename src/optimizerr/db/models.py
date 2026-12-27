@@ -5,6 +5,8 @@ from pathlib import Path
 from sqlalchemy import BigInteger, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from optimizerr.protocol import FileVersion
+
 
 class Base(DeclarativeBase):
     pass
@@ -15,6 +17,11 @@ class AppSettings(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transfer_limit_kbps: Mapped[int] = mapped_column(Integer, nullable=False)
+    scan_interval_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    # A new or changed file has to stay the same for this long before it is used.
+    settle_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    # Otherwise workers get no files after a server start until the user starts them.
+    start_workers_automatically: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
 class Library(Base):
@@ -68,6 +75,10 @@ class MediaFile(Base):
     @property
     def source(self) -> Path:
         return Path(self.library.path, self.relative_path)
+
+    @property
+    def version(self) -> FileVersion:
+        return FileVersion(file_id=self.id, size_bytes=self.size_bytes, mtime_ns=self.mtime_ns)
 
 
 class Worker(Base):

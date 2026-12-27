@@ -1,13 +1,13 @@
 import { Stack } from "@mantine/core";
+import GeneralCard from "./settings/GeneralCard";
 import LibrariesCard from "./settings/LibrariesCard";
 import NotificationsCard from "./settings/NotificationsCard";
-import TransferLimitCard from "./settings/TransferLimitCard";
 
 export default function SettingsPage() {
   return (
     <Stack>
       <LibrariesCard />
-      <TransferLimitCard />
+      <GeneralCard />
       <NotificationsCard />
     </Stack>
   );

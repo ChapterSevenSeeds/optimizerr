@@ -9,6 +9,8 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
 from optimizerr.db import Base
 from optimizerr.db.database import run_migrations, sync_database_url
@@ -66,8 +68,11 @@ def test_encoder_check_uses_ffmpeg() -> None:
 def test_worker_requires_the_api_key(stack: Stack) -> None:
     url = stack.start_worker().url
     for headers in ({}, {"Authorization": "Bearer wrong"}):
-        for method, path in (("GET", "status"), ("POST", "job"), ("PUT", "job/source?offset=0")):
+        for method, path in (("GET", "job"), ("POST", "job"), ("PUT", "job/source?offset=0")):
             assert httpx.request(method, f"{url}/v1/{path}", headers=headers).status_code == 401
+        with connect(f"{url.replace('http', 'ws')}/v1/live", additional_headers=headers) as live:
+            with pytest.raises(ConnectionClosed) as closed:
+                live.recv()
+        assert closed.value.rcvd is not None and closed.value.rcvd.code == 4401
     headers = {"Authorization": f"Bearer {API_KEY}"}
-    assert httpx.get(f"{url}/v1/status", headers=headers).status_code == 200
     assert httpx.get(f"{url}/v1/job", headers=headers).status_code == 404

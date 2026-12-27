@@ -60,6 +60,7 @@ async def create_library(library_input: LibraryInput, services: ServicesDep) -> 
             await session.commit()
         except IntegrityError:
             raise HTTPException(409, "A library with this name or path already exists") from None
+    services.live.changed("libraries")
     services.scanner.request_scan()
     return await to_info(library)
 
@@ -72,4 +73,5 @@ async def delete_library(library_id: int, services: ServicesDep) -> None:
             raise HTTPException(404, "Library not found")
         await session.delete(library)
         await session.commit()
+    services.live.changed("libraries", "files")
     await services.pool.stop_flows(lambda file: file.library_id == library_id)

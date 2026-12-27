@@ -1,6 +1,6 @@
 import { MantineProvider } from "@mantine/core";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "./api/client";
@@ -69,6 +69,31 @@ it("explains what is missing in the setup", async () => {
   expect(await screen.findByText(/output directory is missing: \/output/)).toBeInTheDocument();
 });
 
+it("starts the workers when that does not happen automatically", async () => {
+  backend.settings.workers_started = false;
+  const user = await openApp();
+  await user.click(await screen.findByRole("button", { name: "Start workers" }));
+  expect(backend.changes).toEqual([["POST", "/api/workers/start", null]]);
+});
+
+it("loads data again when the server says it changed, or is back", async () => {
+  await openApp();
+  await screen.findByText("Eraserhead.mkv");
+
+  backend.workers[0].job!.path = "/media/Movies/Fargo.mkv";
+  act(() => backend.socket!.receive({ action: "changed", payload: ["workers"] }));
+  expect(await screen.findByText("Fargo.mkv")).toBeInTheDocument();
+
+  const lost = backend.socket!;
+  act(() => lost.onclose({ code: 1006 }));
+  expect(await screen.findByText(/Lost the connection to the server/)).toBeInTheDocument();
+  backend.workers[0].job!.path = "/media/Movies/Gattaca.mkv";
+  await waitFor(() => expect(backend.socket).not.toBe(lost), { timeout: 3000 });
+  act(() => backend.socket!.onopen());
+  expect(await screen.findByText("Gattaca.mkv")).toBeInTheDocument();
+  expect(screen.queryByText(/Lost the connection to the server/)).not.toBeInTheDocument();
+});
+
 it("adds, edits, disables and deletes workers", async () => {
   const user = await openApp("Workers");
   await user.type(screen.getByLabelText("Name"), "Laptop");
@@ -128,16 +153,22 @@ it("adds and removes libraries", async () => {
   );
 });
 
-it("changes the transfer limit", async () => {
+it("changes the settings", async () => {
   const user = await openApp("Settings");
-  const input = screen.getByLabelText("Transfer limit (KiB/s)");
-  await waitFor(() => expect(input).toHaveValue("20000"));
+  const input = await screen.findByLabelText("Transfer limit (KiB/s)");
+  expect(input).toHaveValue("20000");
   await user.clear(input);
   await user.type(input, "512");
-  await user.click(screen.getByRole("button", { name: "Save limit" }));
-  await waitFor(() =>
-    expect(backend.changes).toEqual([["PUT", "/api/settings", { transfer_limit_kbps: 512 }]]),
-  );
+  await user.click(screen.getByRole("switch", { name: /Start workers automatically/ }));
+  await user.click(screen.getByRole("button", { name: "Save settings" }));
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  const settings = {
+    transfer_limit_kbps: 512,
+    scan_interval_seconds: 300,
+    settle_seconds: 10,
+    start_workers_automatically: false,
+  };
+  expect(backend.changes).toEqual([["PUT", "/api/settings", settings]]);
 });
 
 it("adds and tests notifications", async () => {

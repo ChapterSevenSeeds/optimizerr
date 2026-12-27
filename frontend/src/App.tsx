@@ -1,15 +1,23 @@
-import { Container, Tabs, Title } from "@mantine/core";
+import { Alert, Container, Tabs, Title } from "@mantine/core";
+import { useLiveUpdates } from "./api/live";
 import DashboardPage from "./pages/DashboardPage";
 import SettingsPage from "./pages/SettingsPage";
 import WorkersPage from "./pages/WorkersPage";
 import "./App.css";
 
 export default function App() {
+  const connection = useLiveUpdates();
+
   return (
     <Container size="xl" py="md">
       <Title order={1} mb="sm">
         Optimizerr
       </Title>
+      {connection === "reconnecting" && (
+        <Alert color="red" mb="sm">
+          Lost the connection to the server. Reconnecting...
+        </Alert>
+      )}
       <Tabs defaultValue="dashboard" keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="dashboard">Dashboard</Tabs.Tab>

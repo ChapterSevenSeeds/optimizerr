@@ -7,6 +7,8 @@ from fastapi import Depends, Request
 
 from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager
+from optimizerr.server.live import LiveUpdates
+from optimizerr.server.media_files import MediaFiles
 from optimizerr.server.notifications import NotificationService
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.server.scanner import Scanner
@@ -20,7 +22,9 @@ class Services:
     settings: ServerSettings
     db: DatabaseManager
     limiter: TransferRateLimiter
+    live: LiveUpdates
     notifications: NotificationService
+    media_files: MediaFiles
     pool: WorkerPool
     scanner: Scanner
 

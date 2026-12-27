@@ -6,19 +6,16 @@ import ErrorAlert from "../components/ErrorAlert";
 import WorkerStatus from "../components/WorkerStatus";
 import { fileName, formatDuration } from "../format";
 
-const REFRESH_MS = 2000;
-const SETUP_REFRESH_MS = 10_000;
-
 export default function DashboardPage() {
   const workers = useQuery({
     queryKey: ["workers"],
     queryFn: async () => (await api.listWorkers()).data,
-    refetchInterval: REFRESH_MS,
   });
 
   return (
     <Stack>
       <SetupProblems hasNoWorkers={workers.data?.length === 0} />
+      <WorkersNotStarted />
       <ErrorAlert error={workers.error} />
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
         {workers.data?.map((worker) => <WorkerCard key={worker.id} worker={worker} />)}
@@ -40,12 +37,10 @@ function SetupProblems({ hasNoWorkers }: { hasNoWorkers: boolean }) {
   const settings = useQuery({
     queryKey: ["settings"],
     queryFn: async () => (await api.getSettings()).data,
-    refetchInterval: SETUP_REFRESH_MS,
   });
   const libraries = useQuery({
     queryKey: ["libraries"],
     queryFn: async () => (await api.listLibraries()).data,
-    refetchInterval: SETUP_REFRESH_MS,
   });
 
   const problems: string[] = [];
@@ -73,6 +68,29 @@ function SetupProblems({ hasNoWorkers }: { hasNoWorkers: boolean }) {
           {problem}
         </Text>
       ))}
+    </Alert>
+  );
+}
+
+function WorkersNotStarted() {
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: async () => (await api.getSettings()).data,
+  });
+  const start = useMutation({ mutationFn: () => api.startWorkers() });
+
+  if (settings.data?.workers_started !== false) {
+    return null;
+  }
+  return (
+    <Alert title="Workers are not started">
+      <Stack gap="sm" align="flex-start">
+        <Text size="sm">They get no files until you start them.</Text>
+        <Button size="xs" onClick={() => start.mutate()} loading={start.isPending}>
+          Start workers
+        </Button>
+        <ErrorAlert error={start.error} />
+      </Stack>
     </Alert>
   );
 }
@@ -113,7 +131,6 @@ function FileColumn({ title, status, action }: FileColumnProps) {
   const files = useQuery({
     queryKey: ["files", status, search],
     queryFn: async () => (await api.listFiles({ status, search })).data,
-    refetchInterval: REFRESH_MS,
     placeholderData: keepPreviousData,
   });
   const runAction = useMutation({ mutationFn: async (fileId: number) => action?.run(fileId) });

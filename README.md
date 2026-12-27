@@ -27,14 +27,12 @@ The UI has no login, so only expose it to a network you trust.
 
 ## Configuration
 
-Environment variables, or a `.env` file in the working directory.
+Environment variables, or a `.env` file in the working directory. Everything else is on the **Settings** tab.
 
 | Server | Default | |
 | --- | --- | --- |
 | `output_dir` | required | Where optimized files are placed. |
 | `data_dir` | `./data` | Where the database is kept. Use a local disk, not a network share. |
-| `scan_interval_seconds` | `300` | Time between library scans. |
-| `settle_seconds` | `10` | How long a new or changed file has to stay the same before it is used. |
 | `http_host`, `http_port` | `0.0.0.0`, `8080` | Address of the web UI. |
 
 | Worker | Default | |
@@ -67,11 +65,13 @@ Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/se
 Good to know:
 
 - A file is processed again when its size or modification time changes. Deleting an optimized file does not bring it back.
-- Optimizerr does not look at what is already in the output directory. Use **Mark as finished** on the dashboard for files you optimized earlier. Add your workers after that, or keep them disabled, so they don't start on those files first.
+- Optimizerr does not look at what is already in the output directory. Use **Mark as finished** on the dashboard for files you optimized earlier. Turn off **Start workers automatically** or add your workers after that, so they don't start on those files first.
 - Two sources in one folder that only differ in their extension share one output, so the last one wins.
 - When a source is deleted, its optimized file is kept.
 - A missing or empty library counts as unmounted: its files are left alone until it is back.
-- Transfers continue after a connection problem. If a worker stays away for 5 minutes, or either side restarts, the file goes back to the queue and starts over.
+- Workers keep going when the server restarts or the connection drops, and the server continues where they are when it is back. That works because a worker remembers its file, and every step skips what is already done.
+- When a worker itself restarts, or stays away for 5 minutes, its file goes back to the queue and starts over.
+- Nothing polls: workers push their state to the server, and the server tells the web UI what changed, both over a [ChanX](https://github.com/chanx-dev/chanx) WebSocket. Files and commands go over HTTP.
 
 ## Development
 
@@ -99,7 +99,9 @@ npm run generate-api                # after changing the server's API
 | `server/scanner.py` | Finds new, changed and deleted files, and runs the checks. |
 | `server/worker_pool.py` | Hands queued files to workers. |
 | `server/worker_connection.py` | Talks to one worker. |
+| `server/live.py` | Tells the web UI what changed. |
 | `server/api/` | What the web UI uses. |
-| `worker/` | The worker's HTTP API and ffmpeg. |
+| `worker/` | The worker's API and ffmpeg. |
+| `protocol.py` | What the server and workers send each other. Increase `PROTOCOL_VERSION` when it changes. |
 
 There is a single database migration, `0001_initial.py`. After changing it, delete `optimizerr.db` and start fresh.

@@ -93,8 +93,25 @@ export interface NotificationTestResult {
 
 /** SettingsInfo */
 export interface SettingsInfo {
-  /** Transfer Limit Kbps */
+  /**
+   * Transfer Limit Kbps
+   * @min 0
+   */
   transfer_limit_kbps: number;
+  /**
+   * Scan Interval Seconds
+   * @exclusiveMin 0
+   */
+  scan_interval_seconds: number;
+  /**
+   * Settle Seconds
+   * @min 0
+   */
+  settle_seconds: number;
+  /** Start Workers Automatically */
+  start_workers_automatically: boolean;
+  /** Workers Started */
+  workers_started: boolean;
   /** Output Dir */
   output_dir: string;
   /** Output Dir Available */
@@ -108,6 +125,18 @@ export interface SettingsInput {
    * @min 0
    */
   transfer_limit_kbps: number;
+  /**
+   * Scan Interval Seconds
+   * @exclusiveMin 0
+   */
+  scan_interval_seconds: number;
+  /**
+   * Settle Seconds
+   * @min 0
+   */
+  settle_seconds: number;
+  /** Start Workers Automatically */
+  start_workers_automatically: boolean;
 }
 
 /** ValidationError */
@@ -211,6 +240,8 @@ export type UpdateSettingsData = SettingsInfo;
 export type ListWorkersData = WorkerInfo[];
 
 export type CreateWorkerData = WorkerInfo;
+
+export type StartWorkersData = any;
 
 export type UpdateWorkerData = WorkerInfo;
 
@@ -729,6 +760,20 @@ export class OptimizerrApi<
         body: data,
         type: "application/json",
         format: "json",
+        ...params,
+      }),
+
+    /**
+     * @description Start handing out files, if that did not happen automatically.
+     *
+     * @name StartWorkers
+     * @summary Start Workers
+     * @request POST:/api/workers/start
+     */
+    startWorkers: (params: RequestParams = {}) =>
+      this.request<StartWorkersData, any>({
+        path: `/api/workers/start`,
+        method: "POST",
         ...params,
       }),
 

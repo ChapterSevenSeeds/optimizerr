@@ -1,4 +1,4 @@
-body {
+[data-mantine-color-scheme="light"] body {
   background: var(--mantine-color-gray-0);
 }
 

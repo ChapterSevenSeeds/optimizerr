@@ -2,8 +2,18 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+# Ctrl+C in a terminal also reaches child processes. Without this, stopping Optimizerr
+# makes ffmpeg fail, which looks like a problem with the file.
+DETACHED: dict[str, Any] = (
+    {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    if sys.platform == "win32"
+    else {"start_new_session": True}
+)
 
 
 @dataclass(frozen=True)
@@ -23,6 +33,7 @@ def probe(path: Path) -> MediaInfo:
         encoding="utf-8",
         errors="replace",
         timeout=120,
+        **DETACHED,
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr.strip()}")

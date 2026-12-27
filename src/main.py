@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 
+import structlog
 import uvicorn
 
 
@@ -13,6 +14,8 @@ def setup_logging() -> None:
     logger = logging.getLogger("optimizerr")
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+    # ChanX logs every connection.
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING))
 
 
 def run_server() -> None:

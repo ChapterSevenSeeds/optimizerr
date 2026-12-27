@@ -21,6 +21,9 @@ def upgrade() -> None:
         "app_settings",
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("transfer_limit_kbps", sa.Integer(), nullable=False),
+        sa.Column("scan_interval_seconds", sa.Float(), nullable=False),
+        sa.Column("settle_seconds", sa.Float(), nullable=False),
+        sa.Column("start_workers_automatically", sa.Boolean(), nullable=False),
     )
     op.create_table(
         "libraries",

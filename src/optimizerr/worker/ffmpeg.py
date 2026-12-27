@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from optimizerr.media import probe
+from optimizerr.media import DETACHED, probe
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
@@ -79,7 +79,10 @@ def build_command(source: Path, result: Path, encoder: Encoder, is_hdr: bool) ->
 
 
 async def transcode(
-    source: Path, result: Path, encoder: Encoder, report: Callable[[float], None]
+    source: Path,
+    result: Path,
+    encoder: Encoder,
+    report: Callable[[float], Awaitable[None]],
 ) -> None:
     """Transcode `source` to `result`. Cancelling this stops ffmpeg."""
     media = await asyncio.to_thread(probe, source)
@@ -88,6 +91,7 @@ async def transcode(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        **DETACHED,
     )
     assert process.stdout is not None and process.stderr is not None
     errors = asyncio.create_task(process.stderr.read())
@@ -95,7 +99,7 @@ async def transcode(
         async for line in process.stdout:
             key, _, value = line.decode().strip().partition("=")
             if key == "out_time_us" and value.isdigit() and media.duration_seconds > 0:
-                report(min(1.0, int(value) / 1_000_000 / media.duration_seconds))
+                await report(min(1.0, int(value) / 1_000_000 / media.duration_seconds))
         if await process.wait() != 0:
             message = (await errors).decode(errors="replace").strip()
             raise RuntimeError(f"ffmpeg failed: {message[-2000:]}")

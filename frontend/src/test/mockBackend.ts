@@ -27,12 +27,34 @@ export function createBackend() {
     ] as WorkerInfo[],
     libraries: [{ id: 1, name: "Movies", path: "/media/Movies", available: true }] as LibraryInfo[],
     notifications: [{ id: 1, name: "Discord", url_masked: "discord://••••", enabled: true }] as NotificationInfo[],
-    settings: { transfer_limit_kbps: 20000, output_dir: "/output", output_dir_available: true },
+    settings: {
+      transfer_limit_kbps: 20000,
+      scan_interval_seconds: 300,
+      settle_seconds: 10,
+      start_workers_automatically: true,
+      workers_started: true,
+      output_dir: "/output",
+      output_dir_available: true,
+    },
+    /** The open WebSocket, once the app has connected. */
+    socket: null as FakeWebSocket | null,
     /** Every request that changes something, as [method, path, body]. */
     changes: [] as [string, string, unknown][],
     /** Responses for specific changes, by "METHOD /path". Others succeed with an empty body. */
     responses: {} as Record<string, { status: number; body: unknown }>,
   };
+}
+
+/** A connection the tests control. It does nothing by itself. */
+class FakeWebSocket {
+  onopen = () => {};
+  onmessage = (_event: { data: string }) => {};
+  onclose = (_event: { code: number }) => {};
+  close() {}
+
+  receive(message: unknown) {
+    this.onmessage({ data: JSON.stringify(message) });
+  }
 }
 
 export type Backend = ReturnType<typeof createBackend>;
@@ -59,6 +81,16 @@ export function installBackend(backend: Backend) {
         throw new Error(`Unexpected request: ${url.pathname}`);
     }
   }
+
+  vi.stubGlobal(
+    "WebSocket",
+    class extends FakeWebSocket {
+      constructor() {
+        super();
+        backend.socket = this;
+      }
+    },
+  );
 
   vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
     const url = new URL(input, "http://localhost");

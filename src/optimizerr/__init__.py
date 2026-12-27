@@ -2,5 +2,5 @@
 
 __version__ = "2.0.0"
 
-# Increase when the server <-> worker HTTP API changes.
-PROTOCOL_VERSION = 2
+# Increase when the server <-> worker API changes.
+PROTOCOL_VERSION = 3

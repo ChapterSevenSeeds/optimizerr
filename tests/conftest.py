@@ -5,14 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from optimizerr.server import worker_connection, worker_pool
+from optimizerr.server import worker_connection
 from tests.harness import Stack, generate_video
 
 
 @pytest.fixture
 def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stack]:
-    monkeypatch.setattr(worker_pool, "POLL_SECONDS", 0.1)
-    monkeypatch.setattr(worker_connection, "OUTAGE_RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(worker_connection, "RECONNECT_SECONDS", 0.2)
     stack = Stack(tmp_path)
     yield stack
     stack.close()

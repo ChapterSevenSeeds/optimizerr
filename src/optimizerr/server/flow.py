@@ -5,12 +5,15 @@ STEPS then run in order, together with the worker that picked the file up.
 
 A step only knows the Flow it is given, so steps can be reordered, replaced or
 given parameters without touching the scanner or the worker pool.
+
+Every step can be repeated: it skips what the worker already has. That is how a
+flow continues after a server restart, by simply running again on the same worker.
 """
 
 from __future__ import annotations
 
-import asyncio
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from optimizerr.db import MediaFile
@@ -21,28 +24,43 @@ from optimizerr.server.worker_connection import WorkerConnection
 class Flow:
     """One file on its way through STEPS."""
 
-    def __init__(self, file: MediaFile, worker: WorkerConnection, output_dir: Path) -> None:
+    def __init__(
+        self,
+        file: MediaFile,
+        worker: WorkerConnection,
+        output_dir: Path,
+        on_change: Callable[[], None],
+    ) -> None:
         self.file = file
         self.worker = worker
         self.output_dir = output_dir
         # On the same disk as the output, so placing the result is a simple rename.
         self.result = output_dir / ".optimizerr" / f"{file.id}.mp4"
+        self._on_change = on_change
         self.start_step("Starting")
 
     def start_step(self, name: str) -> None:
         self.step = name
-        self.step_started = time.monotonic()
         self.progress = 0.0
+        # The first reported progress, which is not 0 when a step continues.
+        self._first_report: tuple[float, float] | None = None
+        self._on_change()
 
     def report(self, progress: float) -> None:
         self.progress = min(1.0, progress)
+        if self._first_report is None:
+            self._first_report = (time.monotonic(), self.progress)
+        self._on_change()
 
     @property
     def eta_seconds(self) -> float | None:
-        if self.progress == 0:
+        if self._first_report is None:
             return None
-        elapsed = time.monotonic() - self.step_started
-        return elapsed * (1 - self.progress) / self.progress
+        started, first_progress = self._first_report
+        if self.progress <= first_progress:
+            return None
+        elapsed = time.monotonic() - started
+        return elapsed * (1 - self.progress) / (self.progress - first_progress)
 
     async def run(self) -> None:
         self.result.parent.mkdir(exist_ok=True)
@@ -52,7 +70,6 @@ class Flow:
                 await step(self)
         finally:
             self.result.unlink(missing_ok=True)
-            await self.worker.discard_job()
 
 
 def is_4k(source: Path) -> bool:
@@ -61,16 +78,12 @@ def is_4k(source: Path) -> bool:
 
 
 async def transfer_to_worker(flow: Flow) -> None:
-    await flow.worker.start_job()
+    await flow.worker.start_job(flow.file.version)
     await flow.worker.upload(flow.file.source, flow.report)
 
 
 async def transcode(flow: Flow) -> None:
-    job = await flow.worker.start_transcode()
-    while job.state != "finished":
-        await asyncio.sleep(1)
-        job = await flow.worker.get_job()
-        flow.report(job.progress)
+    await flow.worker.transcode(flow.report)
 
 
 async def transfer_from_worker(flow: Flow) -> None:

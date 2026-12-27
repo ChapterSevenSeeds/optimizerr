@@ -10,7 +10,6 @@ export default function WorkersPage() {
   const workers = useQuery({
     queryKey: ["workers"],
     queryFn: async () => (await api.listWorkers()).data,
-    refetchInterval: 2000,
   });
   const toggle = useMutation({
     mutationFn: ({ id, name, url, enabled }: WorkerInfo) =>

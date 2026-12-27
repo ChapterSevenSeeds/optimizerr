@@ -39,7 +39,7 @@ class WorkerInfo(BaseModel):
 
 def to_info(worker: Worker, services: Services) -> WorkerInfo:
     connection = services.pool.connections.get(worker.id)
-    status = connection.status if connection else None
+    state = connection.state if connection else None
     flow = services.pool.flows.get(worker.id)
     return WorkerInfo(
         id=worker.id,
@@ -48,8 +48,8 @@ def to_info(worker: Worker, services: Services) -> WorkerInfo:
         enabled=worker.enabled,
         online=connection is not None and connection.online,
         error=connection.error if connection else None,
-        encoder=status.encoder if status else None,
-        free_disk_bytes=status.free_disk_bytes if status else None,
+        encoder=state.encoder if state else None,
+        free_disk_bytes=state.free_disk_bytes if state else None,
         job=WorkerJobInfo(
             path=str(flow.file.source),
             step=flow.step,
@@ -78,6 +78,12 @@ async def create_worker(worker_input: WorkerInput, services: ServicesDep) -> Wor
         await session.commit()
     await services.pool.connect(worker)
     return to_info(worker, services)
+
+
+@router.post("/workers/start", status_code=204)
+async def start_workers(services: ServicesDep) -> None:
+    """Start handing out files, if that did not happen automatically."""
+    services.pool.start_workers()
 
 
 @router.put("/workers/{worker_id}")

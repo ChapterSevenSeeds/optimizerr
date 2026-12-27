@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -13,11 +15,11 @@ from typing import Any
 import httpx
 import uvicorn
 
-from optimizerr.config import ServerSettings, WorkerSettings
+from optimizerr.config import ServerSettings
 from optimizerr.server.app import create_server_app
-from optimizerr.worker.app import create_worker_app
 
 API_KEY = "test-api-key"
+MAIN = Path(__file__).parents[1] / "src" / "main.py"
 
 
 def generate_video(path: Path, *, width: int, height: int, hdr: bool = False, seconds: float = 1) -> Path:
@@ -59,16 +61,50 @@ def wait_until(condition: Callable[[], Any], description: str, timeout: float = 
     raise AssertionError(f"Timed out waiting for {description}")
 
 
-class RunningApp:
-    """Runs a FastAPI app in a thread on a local port."""
+class WorkerProcess:
+    """A real worker, on a local port."""
 
-    def __init__(self, app: Any, port: int = 0) -> None:
+    def __init__(self, work_dir: Path, port: int = 0) -> None:
+        if port == 0:
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+        self.port = port
+        self.url = f"http://127.0.0.1:{port}"
+        environment = {
+            **os.environ,
+            "worker_api_key": API_KEY,
+            "worker_work_dir": str(work_dir),
+            "worker_host": "127.0.0.1",
+            "worker_port": str(port),
+        }
+        # Windows can only ask a process to stop when it has its own group.
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        self.process = subprocess.Popen(
+            [sys.executable, str(MAIN), "worker"], env=environment, creationflags=flags
+        )
+        wait_until(self._responds, "the worker to start")
+
+    def _responds(self) -> bool:
+        try:
+            return httpx.get(f"{self.url}/v1/job").status_code == 401
+        except httpx.TransportError:
+            return False
+
+    def stop(self) -> None:
+        self.process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+        self.process.wait(timeout=20)
+
+
+class RunningServer:
+    """The server in a thread, so tests can change its constants."""
+
+    def __init__(self, app: Any) -> None:
         self.socket = socket.socket()
         if os.name != "nt":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.socket.bind(("127.0.0.1", port))
-        self.port: int = self.socket.getsockname()[1]
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.socket.bind(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.socket.getsockname()[1]}"
         config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1)
         self.server = uvicorn.Server(config)
         self.thread = threading.Thread(target=self.server.run, args=([self.socket],), daemon=True)
@@ -91,18 +127,14 @@ class Stack:
         self.output = root / "output"
         self.library.mkdir()
         self.output.mkdir()
-        self.workers: list[RunningApp] = []
-        self.server: RunningApp | None = None
+        self.workers: list[WorkerProcess] = []
+        self.server: RunningServer | None = None
         self.start_server()
+        self.change_settings(scan_interval_seconds=0.3, settle_seconds=0.2)
 
     def start_server(self) -> None:
-        settings = ServerSettings(
-            output_dir=self.output,
-            data_dir=self.root / "data",
-            scan_interval_seconds=0.3,
-            settle_seconds=0.2,
-        )
-        self.server = RunningApp(create_server_app(settings))
+        settings = ServerSettings(output_dir=self.output, data_dir=self.root / "data")
+        self.server = RunningServer(create_server_app(settings))
         self.api = httpx.Client(base_url=f"{self.server.url}/api", timeout=30)
 
     def stop_server(self) -> None:
@@ -111,16 +143,19 @@ class Stack:
             self.server.stop()
             self.server = None
 
+    def change_settings(self, **changes: Any) -> dict[str, Any]:
+        settings = {**self.api.get("/settings").json(), **changes}
+        response = self.api.put("/settings", json=settings)
+        response.raise_for_status()
+        return response.json()
+
     def add_library(self) -> int:
         response = self.api.post("/libraries", json={"name": "Movies", "path": str(self.library)})
         response.raise_for_status()
         return response.json()["id"]
 
-    def start_worker(self, port: int = 0) -> RunningApp:
-        settings = WorkerSettings(
-            worker_api_key=API_KEY, worker_work_dir=self.root / f"worker-{len(self.workers)}"
-        )
-        worker = RunningApp(create_worker_app(settings), port)
+    def start_worker(self, port: int = 0) -> WorkerProcess:
+        worker = WorkerProcess(self.root / f"worker-{len(self.workers)}", port)
         self.workers.append(worker)
         return worker
 
@@ -131,7 +166,7 @@ class Stack:
         response.raise_for_status()
         return {**body, "id": response.json()["id"]}
 
-    def stop_worker(self, worker: RunningApp) -> None:
+    def stop_worker(self, worker: WorkerProcess) -> None:
         self.workers.remove(worker)
         worker.stop()
 

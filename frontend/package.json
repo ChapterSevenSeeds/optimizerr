@@ -13,6 +13,7 @@
     "api:check": "npm run generate-api && git diff --exit-code -- src/api/Api.ts"
   },
   "dependencies": {
+    "@chanx-js/client": "^201.0.0",
     "@mantine/core": "^9.9.2",
     "@mantine/hooks": "^9.9.2",
     "@tanstack/react-query": "^5.108.10",

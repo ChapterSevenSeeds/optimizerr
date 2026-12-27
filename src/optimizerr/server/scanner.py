@@ -8,11 +8,10 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager, Library, MediaFile
 from optimizerr.server.flow import CHECKS
-from optimizerr.server.media_files import change_status, mark_errored
-from optimizerr.server.notifications import NotificationService
+from optimizerr.server.live import LiveUpdates
+from optimizerr.server.media_files import MediaFiles
 from optimizerr.server.worker_pool import WorkerPool
 
 log = logging.getLogger(f"optimizerr.{__name__}")
@@ -27,15 +26,11 @@ class Scanner:
     """Keeps the media_files table in sync with the libraries and queues new files."""
 
     def __init__(
-        self,
-        settings: ServerSettings,
-        db: DatabaseManager,
-        notifications: NotificationService,
-        pool: WorkerPool,
+        self, db: DatabaseManager, live: LiveUpdates, media_files: MediaFiles, pool: WorkerPool
     ) -> None:
-        self.settings = settings
         self.db = db
-        self.notifications = notifications
+        self.live = live
+        self.media_files = media_files
         self.pool = pool
         self._scan_requested = asyncio.Event()
 
@@ -44,19 +39,18 @@ class Scanner:
 
     async def run(self) -> None:
         while True:
+            self._scan_requested.clear()
             try:
                 await self.scan()
-                # Files that change during this pause are still being copied.
-                await asyncio.sleep(self.settings.settle_seconds)
                 await self.check_pending_files()
             except Exception:
                 log.exception("Scan failed")
+            settings = await self.db.app_settings()
             try:
-                async with asyncio.timeout(self.settings.scan_interval_seconds):
+                async with asyncio.timeout(settings.scan_interval_seconds):
                     await self._scan_requested.wait()
             except TimeoutError:
                 pass
-            self._scan_requested.clear()
 
     async def scan(self) -> None:
         for library in await self._available_libraries():
@@ -66,6 +60,9 @@ class Scanner:
                 log.warning(f"Could not read library {library.name}: {exc}")
                 continue
             await self._save(library, found)
+        # A library or the output directory may have come back.
+        self.pool.wake()
+        self.live.changed("libraries", "settings")
 
     async def _available_libraries(self) -> list[Library]:
         async with self.db.session() as session:
@@ -75,10 +72,8 @@ class Scanner:
     async def _save(self, library: Library, found: dict[str, tuple[int, int]]) -> None:
         outdated: set[int] = set()
         async with self.db.session() as session:
-            files = (await session.scalars(
-                select(MediaFile).where(MediaFile.library_id == library.id)
-            )).all()
-            known = {file.relative_path: file for file in files}
+            query = select(MediaFile).where(MediaFile.library_id == library.id)
+            known = {file.relative_path: file for file in await session.scalars(query)}
             for relative_path, (size_bytes, mtime_ns) in found.items():
                 file = known.pop(relative_path, None)
                 if file is None:
@@ -98,15 +93,22 @@ class Scanner:
                 await session.delete(deleted)
             await session.commit()
         await self.pool.stop_flows(lambda file: file.id in outdated)
+        self.live.changed("files")
 
     async def check_pending_files(self) -> None:
         library_ids = [library.id for library in await self._available_libraries()]
         async with self.db.session() as session:
-            files = (await session.scalars(
+            query = (
                 select(MediaFile)
                 .where(MediaFile.status == "pending", MediaFile.library_id.in_(library_ids))
                 .order_by(MediaFile.id)
-            )).all()
+            )
+            files = (await session.scalars(query)).all()
+        if not files:
+            return
+
+        # Files that change during this pause are still being copied.
+        await asyncio.sleep((await self.db.app_settings()).settle_seconds)
         for file in files:
             try:
                 stat = await asyncio.to_thread(file.source.stat)
@@ -116,9 +118,11 @@ class Scanner:
             except OSError as exc:
                 log.warning(f"Could not read {file.source}: {exc}")
             except Exception as exc:
-                await mark_errored(self.db, self.notifications, file, exc)
+                await self.media_files.mark_errored(file, exc)
             else:
-                await change_status(self.db, file.id, "pending", "queued" if passed else "skipped")
+                status = "queued" if passed else "skipped"
+                await self.media_files.change_status(file.id, "pending", status)
+                self.pool.wake()
 
 
 def find_videos(root: Path) -> dict[str, tuple[int, int]]:

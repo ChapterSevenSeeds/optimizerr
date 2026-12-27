@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
+from websockets.sync.client import connect
 
-from optimizerr.server import worker_connection
+from optimizerr.server import worker_connection, worker_pool
 from tests.harness import API_KEY, Stack, assert_optimized, wait_until
 
 
@@ -178,7 +182,7 @@ def test_file_returns_to_the_queue_when_its_worker_restarts(
     assert_optimized(stack.output / "Movies" / "Movie - 1080p.mp4")
 
 
-def test_disabling_a_worker_or_restarting_the_server_requeues_its_file(
+def test_disabling_a_worker_requeues_its_file(
     stack: Stack, video_4k_long: Path
 ) -> None:
     shutil.copy(video_4k_long, stack.library / "Movie.mkv")
@@ -191,10 +195,95 @@ def test_disabling_a_worker_or_restarting_the_server_requeues_its_file(
     assert stack.names("queued") == ["Movie.mkv"]
 
     stack.api.put(f"/workers/{worker['id']}", json=worker).raise_for_status()
+    stack.wait_for("finished", "Movie.mkv")
+
+
+def worker_job(stack: Stack) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {API_KEY}"}
+    return httpx.get(f"{stack.workers[0].url}/v1/job", headers=headers).json()
+
+
+def test_processing_continues_after_a_server_restart(
+    stack: Stack, video_4k_long: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server stops halfway through the upload, and again during the transcode."""
+    size = video_4k_long.stat().st_size
+    shutil.copy(video_4k_long, stack.library / "Movie.mkv")
+    stack.change_settings(transfer_limit_kbps=size // 1024 // 4)
+    stack.add_library()
+    stack.add_worker()
+    stack.wait_for_step("Uploading to worker")
+    wait_until(lambda: worker_job(stack)["received_bytes"] > size / 4, "a part of the upload")
+    stack.stop_server()
+    received = worker_job(stack)["received_bytes"]
+    assert received < size
+
+    offsets: list[int] = []
+    real_put = worker_connection.httpx.AsyncClient.put
+
+    async def recording_put(self, url, *, params, content):
+        offsets.append(params["offset"])
+        return await real_put(self, url, params=params, content=content)
+
+    monkeypatch.setattr(worker_connection.httpx.AsyncClient, "put", recording_put)
+    stack.start_server()
+    stack.wait_for_step("Transcoding")
+    assert offsets == [received]
+
+    stack.stop_server()
+    wait_until(lambda: worker_job(stack)["state"] == "finished", "the worker to finish alone")
+    stack.start_server()
+    stack.change_settings(transfer_limit_kbps=0)
+    stack.wait_for("finished", "Movie.mkv")
+    assert offsets == [received]
+    assert_optimized(stack.output / "Movies" / "Movie - 1080p.mp4")
+
+
+def test_interrupted_file_is_queued_when_its_worker_stays_away(
+    stack: Stack, video_4k_long: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.copy(video_4k_long, stack.library / "Movie.mkv")
+    stack.add_library()
+    stack.add_worker()
     stack.wait_for_step("Transcoding")
     stack.stop_server()
+    stack.stop_worker(stack.workers[0])
+
+    monkeypatch.setattr(worker_pool, "OUTAGE_LIMIT_SECONDS", 1)
     stack.start_server()
+    assert stack.names("processing") == ["Movie.mkv"]
+    stack.wait_for("queued", "Movie.mkv")
+
+
+def test_workers_wait_until_they_are_started(stack: Stack, video_4k: Path) -> None:
+    stack.change_settings(start_workers_automatically=False)
+    stack.stop_server()
+    stack.start_server()
+    shutil.copy(video_4k, stack.library / "Movie.mkv")
+    stack.add_library()
+    stack.add_worker()
+    stack.wait_for("queued", "Movie.mkv")
+    wait_until(lambda: stack.api.get("/workers").json()[0]["online"], "the worker to be online")
+    with pytest.raises(AssertionError):
+        wait_until(lambda: stack.names("queued") == [], "nothing", timeout=2)
+
+    assert stack.api.get("/settings").json()["workers_started"] is False
+    assert stack.api.post("/workers/start").status_code == 204
+    assert stack.api.get("/settings").json()["workers_started"] is True
     stack.wait_for("finished", "Movie.mkv")
+
+
+def test_ui_is_told_what_changed(stack: Stack, video_4k: Path) -> None:
+    assert stack.server is not None
+    with connect(f"{stack.server.url.replace('http', 'ws')}/api/live") as live:
+        shutil.copy(video_4k, stack.library / "Movie.mkv")
+        stack.add_library()
+        stack.add_worker()
+        topics: set[str] = set()
+        while topics != {"files", "libraries", "settings", "workers"}:
+            message = json.loads(live.recv(timeout=20))
+            assert message["action"] == "changed"
+            topics.update(message["payload"])
 
 
 def test_two_workers_share_the_queue(stack: Stack, video_4k: Path) -> None:
@@ -222,7 +311,7 @@ def test_removing_a_library_removes_its_files(stack: Stack, video_4k_long: Path)
 
 
 def test_settings_api(stack: Stack) -> None:
-    settings = stack.api.put("/settings", json={"transfer_limit_kbps": 512}).json()
+    settings = stack.change_settings(transfer_limit_kbps=512, scan_interval_seconds=60)
     assert settings["transfer_limit_kbps"] == 512
     assert settings["output_dir_available"] is True
     stack.stop_server()
