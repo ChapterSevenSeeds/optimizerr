@@ -67,7 +67,7 @@ function WorkerForm({ editing, onDone }: { editing: WorkerInfo | null; onDone: (
   const [apiKey, setApiKey] = useState("");
   const save = useMutation({
     mutationFn: async () => {
-      const worker = { name, url, api_key: apiKey || null, enabled: editing?.enabled ?? true };
+      const worker = { name, url, api_key: apiKey || null, enabled: editing?.enabled ?? false };
       return editing ? api.updateWorker(editing.id, worker) : api.createWorker(worker);
     },
     onSuccess: () => {

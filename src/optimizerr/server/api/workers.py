@@ -15,7 +15,7 @@ class WorkerInput(BaseModel):
     url: str = Field(pattern=r"^https?://[^/\s]+")
     # Omit it to keep the current key when updating.
     api_key: str | None = None
-    enabled: bool = True
+    enabled: bool = False
 
 
 class WorkerJobInfo(BaseModel):

@@ -203,7 +203,7 @@ export interface WorkerInput {
   api_key?: string | null;
   /**
    * Enabled
-   * @default true
+   * @default false
    */
   enabled?: boolean;
 }

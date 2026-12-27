@@ -154,7 +154,7 @@ it("adds, edits, disables and deletes workers", async () => {
       [
         "POST",
         "/api/workers",
-        { name: "Laptop", url: "http://laptop:8081", api_key: "secret-key", enabled: true },
+        { name: "Laptop", url: "http://laptop:8081", api_key: "secret-key", enabled: false },
       ],
       ["PUT", "/api/workers/1", { name: "Basement PC 2", url, api_key: null, enabled: true }],
       ["PUT", "/api/workers/1", { name: "Basement PC", url, enabled: false }],

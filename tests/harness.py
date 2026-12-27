@@ -161,7 +161,12 @@ class Stack:
 
     def add_worker(self) -> dict[str, Any]:
         worker = self.start_worker()
-        body = {"name": f"Worker {worker.port}", "url": worker.url, "api_key": API_KEY}
+        body = {
+            "name": f"Worker {worker.port}",
+            "url": worker.url,
+            "api_key": API_KEY,
+            "enabled": True,
+        }
         response = self.api.post("/workers", json=body)
         response.raise_for_status()
         return {**body, "id": response.json()["id"]}

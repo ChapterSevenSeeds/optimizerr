@@ -277,6 +277,11 @@ def test_paused_worker_finishes_its_file_and_gets_no_new_ones(
     stack.wait_for("finished", "Second.mkv")
 
 
+def test_new_worker_is_disabled(stack: Stack) -> None:
+    body = {"name": "PC", "url": "http://localhost:1", "api_key": API_KEY}
+    assert stack.api.post("/workers", json=body).json()["enabled"] is False
+
+
 def worker_job(stack: Stack) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {API_KEY}"}
     return httpx.get(f"{stack.workers[0].url}/v1/job", headers=headers).json()
