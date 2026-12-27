@@ -1,4 +1,4 @@
-import { Alert, Container, Tabs, Title } from "@mantine/core";
+import { Alert, Container, Group, Image, Tabs, Title } from "@mantine/core";
 import { useLiveUpdates } from "./api/live";
 import DashboardPage from "./pages/DashboardPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -10,9 +10,10 @@ export default function App() {
 
   return (
     <Container size="xl" py="md">
-      <Title order={1} mb="sm">
-        Optimizerr
-      </Title>
+      <Group gap="sm" mb="sm">
+        <Image src="/logo.png" alt="" w={40} h={40} />
+        <Title order={1}>Optimizerr</Title>
+      </Group>
       {connection === "reconnecting" && (
         <Alert color="red" mb="sm">
           Lost the connection to the server. Reconnecting...

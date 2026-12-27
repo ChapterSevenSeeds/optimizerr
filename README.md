@@ -1,4 +1,4 @@
-# Optimizerr
+# <img src="frontend/public/logo.png" width="40" alt=""> Optimizerr
 
 Converts 4K media to small, widely compatible 1080p MP4 files for Plex.
 
