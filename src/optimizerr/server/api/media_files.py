@@ -27,7 +27,7 @@ class MediaFileList(BaseModel):
 
 @router.get("/files")
 async def list_files(
-    status: Literal["queued", "processing", "finished", "skipped", "errored"],
+    status: Literal["queued", "processing", "finished", "errored"],
     services: ServicesDep,
     search: str = "",
 ) -> MediaFileList:

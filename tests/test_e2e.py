@@ -17,7 +17,7 @@ from optimizerr.server import worker_connection, worker_pool
 from tests.harness import API_KEY, Stack, assert_optimized, wait_until
 
 
-def test_optimizes_4k_and_skips_the_rest(
+def test_optimizes_4k_and_leaves_the_rest_alone(
     stack: Stack, video_4k: Path, video_4k_hdr: Path, video_1080p: Path
 ) -> None:
     (stack.library / "Action").mkdir()
@@ -30,7 +30,7 @@ def test_optimizes_4k_and_skips_the_rest(
 
     stack.wait_for("finished", "Sdr.mkv")
     stack.wait_for("finished", "Hdr.mkv")
-    stack.wait_for("skipped", "Small.mp4")
+    stack.wait_for("finished", "Small.mp4")
 
     assert_optimized(stack.output / "Movies" / "Action" / "Sdr - 1080p.mp4")
     assert_optimized(stack.output / "Movies" / "Hdr - 1080p.mp4")
@@ -275,7 +275,7 @@ def test_files_stay_queued_until_workers_are_started(
     assert stack.api.post("/workers/start").status_code == 204
     assert stack.api.get("/settings").json()["workers_started"] is True
     stack.wait_for("finished", "Movie.mkv")
-    stack.wait_for("skipped", "Small.mp4")
+    stack.wait_for("finished", "Small.mp4")
 
 
 def test_file_that_is_still_being_copied_is_left_alone(stack: Stack, video_4k: Path) -> None:

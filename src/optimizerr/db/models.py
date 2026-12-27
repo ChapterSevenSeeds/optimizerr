@@ -48,8 +48,7 @@ class MediaFile(Base):
 
     queued      new or changed, waiting for a worker
     processing  going through the flow on a worker
-    finished    the flow completed, or the user marked it as finished
-    skipped     the flow's checks decided there is nothing to do
+    finished    the flow completed or had nothing to do, or the user marked it as finished
     errored     a check or step failed, see `error`
     """
 

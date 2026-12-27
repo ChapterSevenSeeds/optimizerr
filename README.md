@@ -49,13 +49,12 @@ The `media_files` table has one row per video, and its `status` is the only reco
 | --- | --- |
 | `queued` | New or changed, waiting for a worker. |
 | `processing` | Going through the flow on a worker. |
-| `finished` | Done, or marked as finished in the UI. |
-| `skipped` | Not 4K. |
+| `finished` | Optimized, not 4K, or marked as finished in the UI. |
 | `errored` | Something failed. It stays there until you retry it or the file changes. |
 
 Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/server/flow.py). It starts when a worker is free to take the file, so until then every video is `queued`, 4K or not:
 
-1. Check that it is 4K. If not, it is skipped.
+1. Check that it is 4K. If not, it is finished right away.
 2. Upload it to a worker.
 3. Transcode it.
 4. Download the result.

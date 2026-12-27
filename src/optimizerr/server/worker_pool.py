@@ -219,7 +219,8 @@ class WorkerPool:
             if not await self._is_unchanged(file):
                 return
             if not await flow.passes_checks():
-                await self.media_files.change_status(file.id, "processing", "skipped")
+                log.info(f"Nothing to do for {file.source}")
+                await self.media_files.change_status(file.id, "processing", "finished")
                 return
             log.info(f"Optimizing {file.source} on worker {flow.worker.name}")
             self.notifications.notify(

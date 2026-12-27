@@ -572,7 +572,7 @@ export class OptimizerrApi<
     listFiles: (
       query: {
         /** Status */
-        status: "queued" | "processing" | "finished" | "skipped" | "errored";
+        status: "queued" | "processing" | "finished" | "errored";
         /**
          * Search
          * @default ""
