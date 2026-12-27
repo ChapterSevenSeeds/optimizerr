@@ -293,6 +293,18 @@ describe("Optimizerr frontend", () => {
     confirmSpy.mockRestore();
   });
 
+  it("shows queued and errored totals and truncated list labels", async () => {
+    state.total_queued_jobs = 250;
+    state.total_errored_jobs = 180;
+    renderApp(state);
+    const queued = await screen.findByTestId("job-column-queued");
+    expect(within(queued).getByText("250")).toBeInTheDocument();
+    expect(within(queued).getByText("Showing the next 1 of 250.")).toBeInTheDocument();
+    const errored = screen.getByTestId("job-column-errored");
+    expect(within(errored).getByText("180")).toBeInTheDocument();
+    expect(within(errored).getByText("Showing 1 of 180.")).toBeInTheDocument();
+  });
+
   it("shows a setup banner when storage is missing or unavailable", async () => {
     state.libraries = [];
     state.output_directory = { path: null, configured: false, available: false };

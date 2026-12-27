@@ -198,10 +198,20 @@ export interface StatsResponseContract {
   /** Jobs */
   jobs: JobContract[];
   /**
+   * Total Errored Jobs
+   * @default 0
+   */
+  total_errored_jobs?: number;
+  /**
    * Total Finished Jobs
    * @default 0
    */
   total_finished_jobs?: number;
+  /**
+   * Total Queued Jobs
+   * @default 0
+   */
+  total_queued_jobs?: number;
   /** Transfer Limit Kbps */
   transfer_limit_kbps: number;
   /** Workers */
@@ -277,65 +287,6 @@ export interface WorkerCreate {
   url: string;
 }
 
-/** WorkerJobSpec */
-export interface WorkerJobSpec {
-  /**
-   * Duration Seconds
-   * @min 0
-   */
-  duration_seconds: number;
-  /** Is Hdr */
-  is_hdr: boolean;
-  /**
-   * Profile
-   * @default "1080p-v1"
-   */
-  profile?: "1080p-v1";
-  /** Source Mtime Ns */
-  source_mtime_ns: number;
-  /**
-   * Source Name
-   * @default "source"
-   */
-  source_name?: string;
-  /**
-   * Source Size Bytes
-   * @min 0
-   */
-  source_size_bytes: number;
-}
-
-/** WorkerJobStatus */
-export interface WorkerJobStatus {
-  /** Attempt Id */
-  attempt_id: string;
-  /** Error String */
-  error_string?: string | null;
-  progress?: ProgressContract | null;
-  /**
-   * Received Bytes
-   * @default 0
-   */
-  received_bytes?: number;
-  /** Result Size Bytes */
-  result_size_bytes?: number | null;
-  /** State */
-  state: "receiving" | "transcoding" | "transcoded" | "failed";
-}
-
-/** WorkerStatusResponse */
-export interface WorkerStatusResponse {
-  /** Free Disk Bytes */
-  free_disk_bytes: number;
-  job?: WorkerJobStatus | null;
-  /** Protocol Version */
-  protocol_version: number;
-  /** Version */
-  version: string;
-  /** Worker Name */
-  worker_name: string;
-}
-
 /** WorkerTestResult */
 export interface WorkerTestResult {
   /** Free Disk Bytes */
@@ -358,14 +309,6 @@ export interface WorkerUpdate {
   name?: string | null;
   /** Url */
   url?: string | null;
-}
-
-/** WorkerUploadResponse */
-export interface WorkerUploadResponse {
-  /** Received Bytes */
-  received_bytes: number;
-  /** State */
-  state: "receiving" | "transcoding" | "transcoded" | "failed";
 }
 
 export type ServerHealthData = MessageResponse;
@@ -412,22 +355,6 @@ export type DeleteWorkerData = any;
 export type UpdateWorkerData = WorkerContract;
 
 export type TestWorkerData = WorkerTestResult;
-
-/** Response Workerhealth */
-export type WorkerHealthData = Record<string, string>;
-
-export type WorkerCancelJobData = any;
-
-export type WorkerGetJobData = WorkerJobStatus;
-
-export type WorkerCreateJobData = WorkerJobStatus;
-
-/** @format binary */
-export type WorkerDownloadResultChunkData = File;
-
-export type WorkerUploadSourceChunkData = WorkerUploadResponse;
-
-export type WorkerGetStatusData = WorkerStatusResponse;
 
 export type QueryParamsType = Record<string | number, any>;
 export type ResponseFormat = keyof Omit<Body, "body" | "bodyUsed">;
@@ -1030,144 +957,6 @@ export class OptimizerrApi<
       this.request<TestWorkerData, HTTPValidationError>({
         path: `/api/workers/${workerId}/test`,
         method: "POST",
-        format: "json",
-        ...params,
-      }),
-  };
-  healthz = {
-    /**
-     * No description
-     *
-     * @name WorkerHealth
-     * @summary Health
-     * @request GET:/healthz
-     * @secure
-     */
-    workerHealth: (params: RequestParams = {}) =>
-      this.request<WorkerHealthData, any>({
-        path: `/healthz`,
-        method: "GET",
-        secure: true,
-        format: "json",
-        ...params,
-      }),
-  };
-  v1 = {
-    /**
-     * No description
-     *
-     * @name WorkerCancelJob
-     * @summary Cancel Job
-     * @request DELETE:/v1/jobs/{attempt_id}
-     * @secure
-     */
-    workerCancelJob: (attemptId: string, params: RequestParams = {}) =>
-      this.request<WorkerCancelJobData, HTTPValidationError>({
-        path: `/v1/jobs/${attemptId}`,
-        method: "DELETE",
-        secure: true,
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name WorkerGetJob
-     * @summary Get Job
-     * @request GET:/v1/jobs/{attempt_id}
-     * @secure
-     */
-    workerGetJob: (attemptId: string, params: RequestParams = {}) =>
-      this.request<WorkerGetJobData, HTTPValidationError>({
-        path: `/v1/jobs/${attemptId}`,
-        method: "GET",
-        secure: true,
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name WorkerCreateJob
-     * @summary Create Job
-     * @request PUT:/v1/jobs/{attempt_id}
-     * @secure
-     */
-    workerCreateJob: (
-      attemptId: string,
-      data: WorkerJobSpec,
-      params: RequestParams = {},
-    ) =>
-      this.request<WorkerCreateJobData, HTTPValidationError>({
-        path: `/v1/jobs/${attemptId}`,
-        method: "PUT",
-        body: data,
-        secure: true,
-        type: "application/json",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name WorkerDownloadResultChunk
-     * @summary Download Result Chunk
-     * @request GET:/v1/jobs/{attempt_id}/result
-     * @secure
-     */
-    workerDownloadResultChunk: (
-      attemptId: string,
-      params: RequestParams = {},
-    ) =>
-      this.request<WorkerDownloadResultChunkData, HTTPValidationError>({
-        path: `/v1/jobs/${attemptId}/result`,
-        method: "GET",
-        secure: true,
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name WorkerUploadSourceChunk
-     * @summary Upload Source Chunk
-     * @request PUT:/v1/jobs/{attempt_id}/source
-     * @secure
-     */
-    workerUploadSourceChunk: (
-      attemptId: string,
-      query: {
-        /** Offset */
-        offset: number;
-      },
-      data: File,
-      params: RequestParams = {},
-    ) =>
-      this.request<WorkerUploadSourceChunkData, HTTPValidationError>({
-        path: `/v1/jobs/${attemptId}/source`,
-        method: "PUT",
-        query: query,
-        body: data,
-        secure: true,
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name WorkerGetStatus
-     * @summary Get Status
-     * @request GET:/v1/status
-     * @secure
-     */
-    workerGetStatus: (params: RequestParams = {}) =>
-      this.request<WorkerGetStatusData, any>({
-        path: `/v1/status`,
-        method: "GET",
-        secure: true,
         format: "json",
         ...params,
       }),

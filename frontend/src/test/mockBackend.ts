@@ -20,6 +20,9 @@ export interface MockState {
   notification_test_result: NotificationTestResult;
   transfer_limit_kbps: number;
   nextId: number;
+  total_finished_jobs?: number;
+  total_queued_jobs?: number;
+  total_errored_jobs?: number;
   calls: Array<{ method: string; path: string; body: unknown }>;
 }
 
@@ -147,7 +150,15 @@ export function installMockBackend(state: MockState) {
         generated_at: new Date().toISOString(),
         transfer_limit_kbps: state.transfer_limit_kbps,
         jobs: state.jobs,
-        total_finished_jobs: state.jobs.filter((job) => job.state === "finished").length,
+        total_finished_jobs:
+          state.total_finished_jobs ??
+          state.jobs.filter((job) => job.state === "finished").length,
+        total_queued_jobs:
+          state.total_queued_jobs ??
+          state.jobs.filter((job) => job.state === "queued" || job.state === "pending").length,
+        total_errored_jobs:
+          state.total_errored_jobs ??
+          state.jobs.filter((job) => job.state === "failed" || job.state === "blocked").length,
         workers: state.workers,
       };
       return jsonResponse(200, stats);

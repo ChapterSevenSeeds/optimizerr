@@ -118,6 +118,7 @@ function JobColumn({
   jobs,
   emptyText,
   total,
+  truncatedText,
   onRetry,
   retryingId,
 }: {
@@ -125,6 +126,7 @@ function JobColumn({
   jobs: JobContract[];
   emptyText: string;
   total?: number;
+  truncatedText?: string;
   onRetry?: (id: number) => void;
   retryingId?: number | null;
 }) {
@@ -152,7 +154,7 @@ function JobColumn({
           <>
             {total !== undefined && total > jobs.length ? (
               <Text size="xs" c="dimmed" mb="xs">
-                Showing the {jobs.length} most recent of {total}.
+                {truncatedText ?? `Showing the ${jobs.length} most recent of ${total}.`}
               </Text>
             ) : null}
             {jobs.map((job) => (
@@ -341,7 +343,13 @@ export default function DashboardPage() {
       </Card>
 
       <SimpleGrid cols={{ base: 1, lg: 3 }} spacing="md">
-        <JobColumn title="Queued" jobs={queuedJobs} emptyText="Queue is empty." />
+        <JobColumn
+          title="Queued"
+          jobs={queuedJobs}
+          total={stats.total_queued_jobs ?? queuedJobs.length}
+          truncatedText={`Showing the next ${queuedJobs.length} of ${stats.total_queued_jobs ?? queuedJobs.length}.`}
+          emptyText="Queue is empty."
+        />
         <JobColumn
           title="Finished"
           jobs={finishedJobs}
@@ -351,6 +359,8 @@ export default function DashboardPage() {
         <JobColumn
           title="Errored"
           jobs={failedJobs}
+          total={stats.total_errored_jobs ?? failedJobs.length}
+          truncatedText={`Showing ${failedJobs.length} of ${stats.total_errored_jobs ?? failedJobs.length}.`}
           emptyText="No errored jobs."
           onRetry={(id) => retryMutation.mutate(id)}
           retryingId={retryMutation.isPending ? retryMutation.variables : null}
