@@ -76,7 +76,12 @@ class MediaFile(Base):
 
     @property
     def version(self) -> FileVersion:
-        return FileVersion(file_id=self.id, size_bytes=self.size_bytes, mtime_ns=self.mtime_ns)
+        return FileVersion(
+            file_id=self.id,
+            size_bytes=self.size_bytes,
+            mtime_ns=self.mtime_ns,
+            name=self.source.name,
+        )
 
 
 class Worker(Base):
@@ -87,6 +92,8 @@ class Worker(Base):
     url: Mapped[str] = mapped_column(String(500), nullable=False)
     api_key: Mapped[str] = mapped_column(Text, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Finishes its current file, but gets no new ones.
+    paused: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
 class NotificationTarget(Base):

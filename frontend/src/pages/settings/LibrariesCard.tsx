@@ -46,12 +46,14 @@ export default function LibrariesCard() {
         <Group align="flex-end">
           <TextInput
             label="Library name"
+            style={{ flex: "1 1 200px" }}
             placeholder="Movies"
             value={name}
             onChange={(event) => setName(event.currentTarget.value)}
           />
           <TextInput
             label="Library path"
+            style={{ flex: "3 1 280px" }}
             placeholder="/media/Movies"
             value={path}
             onChange={(event) => setPath(event.currentTarget.value)}

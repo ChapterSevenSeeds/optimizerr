@@ -15,11 +15,12 @@ class WorkerInput(BaseModel):
     url: str = Field(pattern=r"^https?://[^/\s]+")
     # Omit it to keep the current key when updating.
     api_key: str | None = None
-    enabled: bool = True
+    enabled: bool = False
 
 
 class WorkerJobInfo(BaseModel):
     path: str
+    size_bytes: int
     step: str
     progress: float
     eta_seconds: float | None
@@ -30,6 +31,7 @@ class WorkerInfo(BaseModel):
     name: str
     url: str
     enabled: bool
+    paused: bool
     online: bool
     error: str | None
     encoder: str | None
@@ -46,12 +48,14 @@ def to_info(worker: Worker, services: Services) -> WorkerInfo:
         name=worker.name,
         url=worker.url,
         enabled=worker.enabled,
+        paused=worker.paused,
         online=connection is not None and connection.online,
         error=connection.error if connection else None,
         encoder=state.encoder if state else None,
         free_disk_bytes=state.free_disk_bytes if state else None,
         job=WorkerJobInfo(
             path=str(flow.file.source),
+            size_bytes=flow.file.size_bytes,
             step=flow.step,
             progress=flow.progress,
             eta_seconds=flow.eta_seconds,
@@ -72,7 +76,7 @@ async def list_workers(services: ServicesDep) -> list[WorkerInfo]:
 async def create_worker(worker_input: WorkerInput, services: ServicesDep) -> WorkerInfo:
     if not worker_input.api_key:
         raise HTTPException(422, "An API key is required")
-    worker = Worker(**worker_input.model_dump())
+    worker = Worker(**worker_input.model_dump(), paused=False)
     async with services.db.session() as session:
         session.add(worker)
         await session.commit()
@@ -101,6 +105,27 @@ async def update_worker(
         await session.commit()
     await services.pool.connect(worker)
     return to_info(worker, services)
+
+
+@router.post("/workers/{worker_id}/pause", status_code=204)
+async def pause_worker(worker_id: int, services: ServicesDep) -> None:
+    """Let a worker finish its current file, and give it no new ones."""
+    await _set_paused(worker_id, True, services)
+
+
+@router.post("/workers/{worker_id}/resume", status_code=204)
+async def resume_worker(worker_id: int, services: ServicesDep) -> None:
+    await _set_paused(worker_id, False, services)
+
+
+async def _set_paused(worker_id: int, paused: bool, services: Services) -> None:
+    async with services.db.session() as session:
+        worker = await session.get(Worker, worker_id)
+        if worker is None:
+            raise HTTPException(404, "Worker not found")
+        worker.paused = paused
+        await session.commit()
+    services.pool.set_paused(worker_id, paused)
 
 
 @router.delete("/workers/{worker_id}", status_code=204)

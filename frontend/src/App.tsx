@@ -9,7 +9,7 @@ export default function App() {
   const connection = useLiveUpdates();
 
   return (
-    <Container size="xl" py="md">
+    <Container fluid py="md">
       <Group gap="sm" mb="sm">
         <Image src="/logo.png" alt="" w={40} h={40} />
         <Title order={1}>Optimizerr</Title>

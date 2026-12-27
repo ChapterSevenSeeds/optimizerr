@@ -95,6 +95,13 @@ class WorkerPool:
         for connection in self.connections.values():
             connection.changed.set()
 
+    def set_paused(self, worker_id: int, paused: bool) -> None:
+        """A paused worker finishes its current file, but gets no new ones."""
+        if connection := self.connections.get(worker_id):
+            connection.paused = paused
+            connection.changed.set()
+        self.live.changed("workers")
+
     async def stop_flows(self, matches: Callable[[MediaFile], bool]) -> None:
         for worker_id, flow in list(self.flows.items()):
             if matches(flow.file):
@@ -158,6 +165,9 @@ class WorkerPool:
                 # This frees its disk space, and makes the worker report its new state.
                 await worker.discard_job()
             return file
+
+        if worker.paused:
+            return None
 
         # Files that changed very recently may still be being copied.
         settle_seconds = (await self.db.app_settings()).settle_seconds
