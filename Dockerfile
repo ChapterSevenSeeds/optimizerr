@@ -26,13 +26,14 @@ COPY --from=openapi-builder /openapi.json ./openapi.json
 COPY frontend/ ./
 RUN npm run generate-api:from-file && npm run build
 
-FROM backend AS runtime
+FROM backend AS worker
+
+EXPOSE 8081
+CMD ["python", "-u", "src/main.py", "worker"]
+
+FROM backend AS server
 
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
-# The same image runs both modes:
-#   server: python -u src/main.py server
-#   worker: python -u src/main.py worker
-EXPOSE 8080 8081
-
+EXPOSE 8080
 CMD ["python", "-u", "src/main.py", "server"]

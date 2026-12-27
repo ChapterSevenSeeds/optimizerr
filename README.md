@@ -2,7 +2,7 @@
 
 Converts 4K media to low-bitrate, universally compatible 1080p MP4 files for Plex.
 
-Optimizerr runs in two roles from the same codebase and Docker image:
+Optimizerr runs in two roles from the same codebase, with separate Docker images:
 
 - **server** — scans media libraries, owns the SQLite database, schedules jobs, serves the web UI/API, enforces the global transfer limit, publishes results, and sends notifications.
 - **worker** — a small authenticated HTTP server that accepts one transcoding job at a time. Workers need no access to your media or output directories.
@@ -124,23 +124,24 @@ SQLite is accessed exclusively through SQLAlchemy 2.0 async ORM models in `src/o
 
 ## Docker
 
-The image contains ffmpeg, the server, the built frontend and the worker mode.
+Two images are published: `optimizerr-server` contains ffmpeg, the server and the built frontend; `optimizerr-worker` contains ffmpeg and the worker. Both are built from the same Dockerfile using the `server` and `worker` targets.
 
 ```sh
-docker build -t optimizerr .
+docker build --target server -t optimizerr-server .
+docker build --target worker -t optimizerr-worker .
 
 # Server (mount media and output; data volume must be local to the container).
 # Then add the container paths (/media/Movies, /output) on the Settings tab.
 docker run -d --name optimizerr-server -p 8080:8080 \
   -e data_dir=/data \
   -v /path/to/media:/media:ro -v /path/to/output:/output -v optimizerr-data:/data \
-  optimizerr
+  optimizerr-server
 
 # Worker (no media or output mounts required)
 docker run -d --name optimizerr-worker -p 8081:8081 \
   -e worker_api_key=change-me-worker-api-key -e worker_work_dir=/work \
   -v optimizerr-worker:/work \
-  optimizerr python -u src/main.py worker
+  optimizerr-worker
 ```
 
 ## Development and tests

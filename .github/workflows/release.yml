@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   release:
-    name: Tag, release, and publish Docker image
+    name: Tag, release, and publish Docker images
     runs-on: ubuntu-latest
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     steps:
@@ -48,12 +48,24 @@ jobs:
         if: steps.tag_version.outputs.new_tag != ''
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Build and push Docker image
+      - name: Build and push server image
         if: steps.tag_version.outputs.new_tag != ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          target: server
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/optimizerr:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/optimizerr:${{ steps.tag_version.outputs.new_tag }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/optimizerr-server:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/optimizerr-server:${{ steps.tag_version.outputs.new_tag }}
+
+      - name: Build and push worker image
+        if: steps.tag_version.outputs.new_tag != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: worker
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/optimizerr-worker:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/optimizerr-worker:${{ steps.tag_version.outputs.new_tag }}
