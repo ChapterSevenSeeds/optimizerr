@@ -13,7 +13,13 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { api, type NotificationContract, type NotificationCreate, type NotificationUpdate } from "../api/client";
+import {
+  api,
+  type LibraryContract,
+  type NotificationContract,
+  type NotificationCreate,
+  type NotificationUpdate,
+} from "../api/client";
 import { getErrorMessage } from "../errors";
 import { formatLimit } from "../format";
 
@@ -36,6 +42,14 @@ export default function SettingsPage() {
   const [notificationMessage, setNotificationMessage] = useState<string | null>(null);
   const [notificationError, setNotificationError] = useState<string | null>(null);
 
+  const [libraryName, setLibraryName] = useState("");
+  const [libraryPath, setLibraryPath] = useState("");
+  const [libraryMessage, setLibraryMessage] = useState<string | null>(null);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [outputPath, setOutputPath] = useState("");
+  const [outputMessage, setOutputMessage] = useState<string | null>(null);
+  const [outputError, setOutputError] = useState<string | null>(null);
+
   const settingsQuery = useQuery({
     queryKey: ["settings"],
     queryFn: async () => (await api.api.getSettings({ cache: "no-store" })).data,
@@ -46,6 +60,114 @@ export default function SettingsPage() {
       setLimit(settingsQuery.data.transfer_limit_kbps);
     }
   }, [settingsQuery.data]);
+
+  const librariesQuery = useQuery({
+    queryKey: ["libraries"],
+    queryFn: async () => (await api.api.listLibraries({ cache: "no-store" })).data,
+  });
+
+  const outputQuery = useQuery({
+    queryKey: ["output-directory"],
+    queryFn: async () => (await api.api.getOutputDirectory({ cache: "no-store" })).data,
+  });
+
+  useEffect(() => {
+    if (outputQuery.data) {
+      setOutputPath(outputQuery.data.path ?? "");
+    }
+  }, [outputQuery.data]);
+
+  const addLibrary = useMutation({
+    mutationFn: async () => {
+      const path = libraryPath.trim();
+      if (!path) {
+        throw new Error("Library path is required");
+      }
+      return (
+        await api.api.createLibrary({ path, name: libraryName.trim() || undefined })
+      ).data;
+    },
+    onSuccess: async (created) => {
+      setLibraryMessage(`Added library ${created.name}.`);
+      setLibraryError(null);
+      setLibraryName("");
+      setLibraryPath("");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["libraries"] }),
+        queryClient.invalidateQueries({ queryKey: ["stats"] }),
+      ]);
+    },
+    onError: (caught) => {
+      setLibraryError(getErrorMessage(caught));
+      setLibraryMessage(null);
+    },
+  });
+
+  const removeLibrary = useMutation({
+    mutationFn: async (library: LibraryContract) => {
+      if (
+        !window.confirm(
+          `Remove library "${library.name}"? Its file and job history will be deleted. Files on disk are not touched.`,
+        )
+      ) {
+        return null;
+      }
+      await api.api.deleteLibrary(library.id);
+      return library;
+    },
+    onSuccess: async (removed) => {
+      if (!removed) {
+        return;
+      }
+      setLibraryMessage(`Removed library ${removed.name}.`);
+      setLibraryError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["libraries"] }),
+        queryClient.invalidateQueries({ queryKey: ["stats"] }),
+      ]);
+    },
+    onError: (caught) => {
+      setLibraryError(getErrorMessage(caught));
+      setLibraryMessage(null);
+    },
+  });
+
+  const saveOutput = useMutation({
+    mutationFn: async () => {
+      const path = outputPath.trim();
+      if (!path) {
+        throw new Error("Output directory path is required");
+      }
+      const current = outputQuery.data?.path;
+      if (current && current !== path) {
+        if (
+          !window.confirm(
+            "Move your existing optimized files first, or they will be transcoded again.",
+          )
+        ) {
+          return null;
+        }
+      }
+      return (await api.api.updateOutputDirectory({ path })).data;
+    },
+    onSuccess: async (data) => {
+      if (!data) {
+        return;
+      }
+      setOutputPath(data.path ?? "");
+      setOutputMessage(`Saved output directory: ${data.path}`);
+      setOutputError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["output-directory"] }),
+        queryClient.invalidateQueries({ queryKey: ["stats"] }),
+        queryClient.invalidateQueries({ queryKey: ["libraries"] }),
+      ]);
+    },
+    onError: (caught) => {
+      setOutputError(getErrorMessage(caught));
+      setOutputMessage(null);
+    },
+  });
 
   const notificationsQuery = useQuery({
     queryKey: ["notifications"],
@@ -128,13 +250,18 @@ export default function SettingsPage() {
       return null;
     },
     onSuccess: async (result, action) => {
-      setNotificationError(null);
-      if (action.type === "test" && result) {
-        setNotificationMessage(`${action.target.name}: ${result.message}`);
-      } else if (action.type === "delete") {
-        setNotificationMessage(`${action.target.name} removed.`);
+      if (action.type === "test" && result && !result.ok) {
+        setNotificationError(`${action.target.name}: ${result.message}`);
+        setNotificationMessage(null);
       } else {
-        setNotificationMessage(`${action.target.name} updated.`);
+        setNotificationError(null);
+        if (action.type === "test" && result) {
+          setNotificationMessage(`${action.target.name}: ${result.message}`);
+        } else if (action.type === "delete") {
+          setNotificationMessage(`${action.target.name} removed.`);
+        } else {
+          setNotificationMessage(`${action.target.name} updated.`);
+        }
       }
       await refreshNotifications();
     },
@@ -157,10 +284,158 @@ export default function SettingsPage() {
   }
 
   const notifications = notificationsQuery.data ?? [];
+  const libraries = librariesQuery.data ?? [];
 
   return (
     <Stack gap="md">
       <Title order={2}>Settings</Title>
+
+      <Card withBorder shadow="sm" radius="md" padding="md">
+        <Title order={3} size="h4" mb="xs">
+          Libraries
+        </Title>
+        <Text size="sm" c="dimmed" mb="sm">
+          Media libraries on the server (use container paths when running in Docker). Each library
+          becomes a folder name under the output directory.
+        </Text>
+        {libraryError ? (
+          <Alert color="red" mb="sm" title="Library action failed">
+            {libraryError}
+          </Alert>
+        ) : null}
+        {libraryMessage ? (
+          <Alert color="green" mb="sm">
+            {libraryMessage}
+          </Alert>
+        ) : null}
+        {librariesQuery.isError ? (
+          <Alert color="red" mb="sm" title="Unable to load libraries">
+            {getErrorMessage(librariesQuery.error)}
+          </Alert>
+        ) : null}
+        <Stack gap="sm">
+          <Group align="flex-end">
+            <TextInput
+              label="Library path"
+              placeholder="/media/Movies"
+              value={libraryPath}
+              onChange={(event) => setLibraryPath(event.currentTarget.value)}
+              w={320}
+              required
+            />
+            <TextInput
+              label="Library name"
+              description="Optional; defaults to the folder name"
+              placeholder="Movies"
+              value={libraryName}
+              onChange={(event) => setLibraryName(event.currentTarget.value)}
+              w={220}
+            />
+            <Button onClick={() => addLibrary.mutate()} loading={addLibrary.isPending}>
+              Add library
+            </Button>
+          </Group>
+          {libraries.length === 0 ? (
+            <Text c="dimmed" size="sm">
+              No libraries configured.
+            </Text>
+          ) : (
+            libraries.map((library) => (
+              <Card
+                key={library.id}
+                withBorder
+                radius="sm"
+                padding="sm"
+                data-testid={`library-${library.id}`}
+              >
+                <Group justify="space-between" align="flex-start">
+                  <Stack gap={2}>
+                    <Group gap="xs">
+                      <Text fw={600} size="sm">
+                        {library.name}
+                      </Text>
+                      <Badge
+                        size="xs"
+                        color={library.available ? "green" : "red"}
+                        variant="light"
+                      >
+                        {library.available ? "Available" : "Unavailable"}
+                      </Badge>
+                    </Group>
+                    <Text size="xs" c="dimmed" className="mono">
+                      {library.path}
+                    </Text>
+                  </Stack>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    color="red"
+                    onClick={() => removeLibrary.mutate(library)}
+                  >
+                    Remove
+                  </Button>
+                </Group>
+              </Card>
+            ))
+          )}
+        </Stack>
+      </Card>
+
+      <Card withBorder shadow="sm" radius="md" padding="md">
+        <Title order={3} size="h4" mb="xs">
+          Output directory
+        </Title>
+        <Text size="sm" c="dimmed" mb="sm">
+          Where optimized files are written, on the server (use the container path when running in
+          Docker). Changing it re-checks every file; move your existing optimized files first.
+        </Text>
+        {outputError ? (
+          <Alert color="red" mb="sm" title="Output directory action failed">
+            {outputError}
+          </Alert>
+        ) : null}
+        {outputMessage ? (
+          <Alert color="green" mb="sm">
+            {outputMessage}
+          </Alert>
+        ) : null}
+        {outputQuery.isError ? (
+          <Alert color="red" mb="sm" title="Unable to load output directory">
+            {getErrorMessage(outputQuery.error)}
+          </Alert>
+        ) : null}
+        <Group align="flex-end">
+          <TextInput
+            label="Output directory path"
+            placeholder="/output"
+            value={outputPath}
+            onChange={(event) => setOutputPath(event.currentTarget.value)}
+            w={320}
+            required
+          />
+          <Button onClick={() => saveOutput.mutate()} loading={saveOutput.isPending}>
+            Save output directory
+          </Button>
+        </Group>
+        {outputQuery.data?.configured ? (
+          <Group gap="xs" mt="xs">
+            <Text size="xs" c="dimmed">
+              Current saved path: <span className="mono">{outputQuery.data.path}</span>
+            </Text>
+            <Badge
+              size="xs"
+              color={outputQuery.data.available ? "green" : "red"}
+              variant="light"
+            >
+              {outputQuery.data.available ? "Available" : "Unavailable"}
+            </Badge>
+          </Group>
+        ) : outputQuery.data ? (
+          <Text size="xs" c="orange" mt="xs">
+            No output directory is configured yet.
+          </Text>
+        ) : null}
+      </Card>
 
       <Card withBorder shadow="sm" radius="md" padding="md">
         <Title order={3} size="h4" mb="xs">

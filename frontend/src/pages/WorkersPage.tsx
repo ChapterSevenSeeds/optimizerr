@@ -92,13 +92,18 @@ export default function WorkersPage() {
       return null;
     },
     onSuccess: async (result, action) => {
-      setError(null);
-      if (action.type === "test" && result) {
-        setMessage(`${action.worker.name}: ${result.message}`);
-      } else if (action.type === "delete") {
-        setMessage(`${action.worker.name} removed.`);
+      if (action.type === "test" && result && !result.ok) {
+        setError(`${action.worker.name}: ${result.message}`);
+        setMessage(null);
       } else {
-        setMessage(`${action.worker.name} updated.`);
+        setError(null);
+        if (action.type === "test" && result) {
+          setMessage(`${action.worker.name}: ${result.message}`);
+        } else if (action.type === "delete") {
+          setMessage(`${action.worker.name} removed.`);
+        } else {
+          setMessage(`${action.worker.name} updated.`);
+        }
       }
       await refresh();
     },

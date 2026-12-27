@@ -10,6 +10,8 @@ interface MockState {
     transfer_limit_kbps: number;
   };
   notifications: Array<Record<string, unknown>>;
+  libraries: Array<Record<string, unknown>>;
+  output_directory: Record<string, unknown>;
   nextId: number;
 }
 
@@ -25,6 +27,8 @@ function mockApi(): Plugin {
         enabled: true,
       },
     ],
+    libraries: [{ id: 1, name: "Movies", path: "/media/Movies", available: true }],
+    output_directory: { path: "/out", configured: true, available: true },
     nextId: 100,
   };
 
@@ -129,6 +133,61 @@ function mockApi(): Plugin {
               send(204);
               return true;
             }
+          }
+          if (path === "/libraries" && method === "GET") {
+            send(200, state.libraries);
+            return true;
+          }
+          if (path === "/libraries" && method === "POST") {
+            const body = await readBody();
+            const libraryPath = String(body.path ?? "").trim();
+            if (!libraryPath.startsWith("/")) {
+              send(422, { detail: "Library path must be an absolute path" });
+              return true;
+            }
+            const name =
+              String(body.name ?? "").trim() ||
+              libraryPath.split("/").filter(Boolean).pop() ||
+              "";
+            if (
+              state.libraries.some(
+                (library) => String(library.name).toLowerCase() === name.toLowerCase(),
+              )
+            ) {
+              send(422, { detail: `A library named '${name}' already exists` });
+              return true;
+            }
+            const library = { id: state.nextId++, name, path: libraryPath, available: true };
+            state.libraries.push(library);
+            send(201, library);
+            return true;
+          }
+          const libraryMatch = path.match(/^\/libraries\/(\d+)$/);
+          if (libraryMatch && method === "DELETE") {
+            const id = Number(libraryMatch[1]);
+            const existing = state.libraries.find((library) => library.id === id);
+            if (!existing) {
+              send(404, { detail: "Library not found" });
+              return true;
+            }
+            state.libraries = state.libraries.filter((library) => library.id !== id);
+            send(204);
+            return true;
+          }
+          if (path === "/output-directory" && method === "GET") {
+            send(200, state.output_directory);
+            return true;
+          }
+          if (path === "/output-directory" && method === "PUT") {
+            const body = await readBody();
+            const outputPath = String(body.path ?? "").trim();
+            if (!outputPath.startsWith("/")) {
+              send(422, { detail: "Output directory must be an absolute path" });
+              return true;
+            }
+            state.output_directory = { path: outputPath, configured: true, available: true };
+            send(200, state.output_directory);
+            return true;
           }
           if (path === "/notifications" && method === "GET") {
             send(200, state.notifications);

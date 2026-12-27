@@ -61,6 +61,30 @@ export interface JobContract {
   worker_name?: string | null;
 }
 
+/** LibraryContract */
+export interface LibraryContract {
+  /** Available */
+  available: boolean;
+  /** Id */
+  id: number;
+  /** Name */
+  name: string;
+  /** Path */
+  path: string;
+}
+
+/** LibraryCreate */
+export interface LibraryCreate {
+  /** Name */
+  name?: string | null;
+  /**
+   * Path
+   * @minLength 1
+   * @maxLength 4000
+   */
+  path: string;
+}
+
 /** MessageResponse */
 export interface MessageResponse {
   /** Message */
@@ -118,6 +142,26 @@ export interface NotificationUpdate {
   name?: string | null;
   /** Url */
   url?: string | null;
+}
+
+/** OutputDirectoryContract */
+export interface OutputDirectoryContract {
+  /** Available */
+  available: boolean;
+  /** Configured */
+  configured: boolean;
+  /** Path */
+  path?: string | null;
+}
+
+/** OutputDirectoryUpdate */
+export interface OutputDirectoryUpdate {
+  /**
+   * Path
+   * @minLength 1
+   * @maxLength 4000
+   */
+  path: string;
 }
 
 /** ProgressContract */
@@ -330,6 +374,13 @@ export type GetJobData = JobContract;
 
 export type RetryJobData = MessageResponse;
 
+/** Response Listlibraries */
+export type ListLibrariesData = LibraryContract[];
+
+export type CreateLibraryData = LibraryContract;
+
+export type DeleteLibraryData = any;
+
 /** Response Listnotifications */
 export type ListNotificationsData = NotificationContract[];
 
@@ -340,6 +391,10 @@ export type DeleteNotificationData = any;
 export type UpdateNotificationData = NotificationContract;
 
 export type TestNotificationData = NotificationTestResult;
+
+export type GetOutputDirectoryData = OutputDirectoryContract;
+
+export type UpdateOutputDirectoryData = OutputDirectoryContract;
 
 export type GetSettingsData = SettingsContract;
 
@@ -367,7 +422,8 @@ export type WorkerGetJobData = WorkerJobStatus;
 
 export type WorkerCreateJobData = WorkerJobStatus;
 
-export type WorkerDownloadResultChunkData = any;
+/** @format binary */
+export type WorkerDownloadResultChunkData = File;
 
 export type WorkerUploadSourceChunkData = WorkerUploadResponse;
 
@@ -686,6 +742,52 @@ export class OptimizerrApi<
     /**
      * No description
      *
+     * @name ListLibraries
+     * @summary List Libraries
+     * @request GET:/api/libraries
+     */
+    listLibraries: (params: RequestParams = {}) =>
+      this.request<ListLibrariesData, any>({
+        path: `/api/libraries`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name CreateLibrary
+     * @summary Create Library
+     * @request POST:/api/libraries
+     */
+    createLibrary: (data: LibraryCreate, params: RequestParams = {}) =>
+      this.request<CreateLibraryData, HTTPValidationError>({
+        path: `/api/libraries`,
+        method: "POST",
+        body: data,
+        type: "application/json",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name DeleteLibrary
+     * @summary Delete Library
+     * @request DELETE:/api/libraries/{library_id}
+     */
+    deleteLibrary: (libraryId: number, params: RequestParams = {}) =>
+      this.request<DeleteLibraryData, HTTPValidationError>({
+        path: `/api/libraries/${libraryId}`,
+        method: "DELETE",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
      * @name ListNotifications
      * @summary List Notifications
      * @request GET:/api/notifications
@@ -764,6 +866,41 @@ export class OptimizerrApi<
       this.request<TestNotificationData, HTTPValidationError>({
         path: `/api/notifications/${targetId}/test`,
         method: "POST",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name GetOutputDirectory
+     * @summary Get Output Directory
+     * @request GET:/api/output-directory
+     */
+    getOutputDirectory: (params: RequestParams = {}) =>
+      this.request<GetOutputDirectoryData, any>({
+        path: `/api/output-directory`,
+        method: "GET",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name UpdateOutputDirectory
+     * @summary Update Output Directory
+     * @request PUT:/api/output-directory
+     */
+    updateOutputDirectory: (
+      data: OutputDirectoryUpdate,
+      params: RequestParams = {},
+    ) =>
+      this.request<UpdateOutputDirectoryData, HTTPValidationError>({
+        path: `/api/output-directory`,
+        method: "PUT",
+        body: data,
+        type: "application/json",
         format: "json",
         ...params,
       }),
@@ -988,7 +1125,6 @@ export class OptimizerrApi<
         path: `/v1/jobs/${attemptId}/result`,
         method: "GET",
         secure: true,
-        format: "json",
         ...params,
       }),
 
@@ -1006,12 +1142,14 @@ export class OptimizerrApi<
         /** Offset */
         offset: number;
       },
+      data: File,
       params: RequestParams = {},
     ) =>
       this.request<WorkerUploadSourceChunkData, HTTPValidationError>({
         path: `/v1/jobs/${attemptId}/source`,
         method: "PUT",
         query: query,
+        body: data,
         secure: true,
         format: "json",
         ...params,

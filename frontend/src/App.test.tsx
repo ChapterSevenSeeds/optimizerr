@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MantineProvider } from "@mantine/core";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { createMockState, installMockBackend, type MockState } from "./test/mockBackend";
 
@@ -221,6 +221,94 @@ describe("Optimizerr frontend", () => {
     await user.type(screen.getByLabelText(/^Apprise URL/), "not-a-url");
     await user.click(screen.getByRole("button", { name: "Add notification" }));
     expect(await screen.findByText("Invalid Apprise notification URL")).toBeInTheDocument();
+  });
+
+  it("shows waiting reasons for queued jobs", async () => {
+    state.jobs[1].error_string = "No available worker has enough free disk space";
+    renderApp(state);
+    const queued = await screen.findByTestId("job-column-queued");
+    expect(
+      await within(queued).findByText("No available worker has enough free disk space"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows failed notification and worker tests as errors, not successes", async () => {
+    state.notification_test_result = { ok: false, message: "Delivery failed: rejected" };
+    state.worker_test_result = { ok: false, message: "Worker rejected the API key" };
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    const notificationCard = await screen.findByTestId("notification-1");
+    await within(notificationCard).getByRole("button", { name: "Test" }).click();
+    expect(await screen.findByText(/Delivery failed: rejected/)).toBeInTheDocument();
+    expect(await screen.findByText("Notification action failed")).toBeInTheDocument();
+    expect(screen.queryByText(/Mock notification sent/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Workers" }));
+    const workerCard = await screen.findByTestId("worker-1");
+    await within(workerCard).getByRole("button", { name: "Test" }).click();
+    expect(await screen.findByText(/Worker rejected the API key/)).toBeInTheDocument();
+    expect(await screen.findByText("Worker action failed")).toBeInTheDocument();
+    expect(screen.queryByText(/Mock worker responded/)).not.toBeInTheDocument();
+  });
+
+  it("manages libraries and the output directory in settings", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    renderApp(state);
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    const libraryCard = await screen.findByTestId("library-1");
+    expect(within(libraryCard).getByText("/media/Movies")).toBeInTheDocument();
+    expect(within(libraryCard).getByText("Available")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/^Library path/), "/media/TV");
+    await user.type(screen.getByLabelText(/^Library name/), "TV");
+    await user.click(screen.getByRole("button", { name: "Add library" }));
+    await waitFor(() => expect(state.libraries).toHaveLength(2));
+    expect(state.libraries[1]).toMatchObject({ name: "TV", path: "/media/TV", available: true });
+    expect(await screen.findByText("Added library TV.")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/^Library path/), "/media/Dup");
+    await user.type(screen.getByLabelText(/^Library name/), "TV");
+    await user.click(screen.getByRole("button", { name: "Add library" }));
+    expect(await screen.findByText("A library named 'TV' already exists")).toBeInTheDocument();
+    expect(state.libraries).toHaveLength(2);
+
+    const tvCard = await screen.findByTestId(`library-${state.libraries[1].id}`);
+    await within(tvCard).getByRole("button", { name: "Remove" }).click();
+    await waitFor(() => expect(state.libraries).toHaveLength(1));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("TV"));
+
+    const outputInput = screen.getByLabelText(/^Output directory path/);
+    await waitFor(() => expect(outputInput).toHaveValue("/out"));
+    await user.clear(outputInput);
+    await user.type(outputInput, "/new-out");
+    await user.click(screen.getByRole("button", { name: "Save output directory" }));
+    await waitFor(() => expect(state.output_directory.path).toBe("/new-out"));
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "Move your existing optimized files first, or they will be transcoded again.",
+    );
+    expect(await screen.findByText("Saved output directory: /new-out")).toBeInTheDocument();
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    confirmSpy.mockRestore();
+  });
+
+  it("shows a setup banner when storage is missing or unavailable", async () => {
+    state.libraries = [];
+    state.output_directory = { path: null, configured: false, available: false };
+    const first = renderApp(state);
+    const banner = await screen.findByTestId("setup-banner");
+    expect(banner).toHaveTextContent("No libraries are configured");
+    expect(banner).toHaveTextContent("No output directory is configured");
+    first.unmount();
+
+    const secondState = createMockState();
+    secondState.libraries = [{ id: 1, name: "Movies", path: "/media/Movies", available: false }];
+    secondState.output_directory = { path: "/out", configured: true, available: false };
+    renderApp(secondState);
+    const secondBanner = await screen.findByTestId("setup-banner");
+    expect(secondBanner).toHaveTextContent("Unavailable libraries: Movies");
+    expect(secondBanner).toHaveTextContent("Output directory is unavailable");
   });
 });
 

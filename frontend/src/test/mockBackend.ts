@@ -1,15 +1,23 @@
 import { vi } from "vitest";
 import type {
   JobContract,
+  LibraryContract,
   NotificationContract,
+  NotificationTestResult,
+  OutputDirectoryContract,
   StatsResponseContract,
   WorkerContract,
+  WorkerTestResult,
 } from "../api/client";
 
 export interface MockState {
   jobs: JobContract[];
   workers: WorkerContract[];
   notifications: NotificationContract[];
+  libraries: LibraryContract[];
+  output_directory: OutputDirectoryContract;
+  worker_test_result: WorkerTestResult;
+  notification_test_result: NotificationTestResult;
   transfer_limit_kbps: number;
   nextId: number;
   calls: Array<{ method: string; path: string; body: unknown }>;
@@ -98,6 +106,15 @@ export function createMockState(): MockState {
         enabled: true,
       },
     ],
+    libraries: [{ id: 1, name: "Movies", path: "/media/Movies", available: true }],
+    output_directory: { path: "/out", configured: true, available: true },
+    worker_test_result: {
+      ok: true,
+      message: "Mock worker responded",
+      version: "2.0.0",
+      free_disk_bytes: 0,
+    },
+    notification_test_result: { ok: true, message: "Mock notification sent" },
     calls: [],
   };
 }
@@ -171,7 +188,7 @@ export function installMockBackend(state: MockState) {
       const worker = state.workers.find((candidate) => candidate.id === Number(workerMatch[1]));
       if (!worker) return jsonResponse(404, { detail: "Worker not found" });
       if (workerMatch[2] && method === "POST") {
-        return jsonResponse(200, { ok: true, message: "Mock worker responded", version: "2.0.0", free_disk_bytes: 0 });
+        return jsonResponse(200, state.worker_test_result);
       }
       if (method === "PATCH") {
         if (body.name !== undefined) worker.name = body.name;
@@ -184,6 +201,41 @@ export function installMockBackend(state: MockState) {
         state.workers = state.workers.filter((candidate) => candidate.id !== worker.id);
         return jsonResponse(204);
       }
+    }
+    if (url.pathname === "/api/libraries" && method === "GET") {
+      return jsonResponse(200, state.libraries);
+    }
+    if (url.pathname === "/api/libraries" && method === "POST") {
+      const path = String(body.path ?? "").trim();
+      if (!path.startsWith("/")) {
+        return jsonResponse(422, { detail: "Library path must be an absolute path" });
+      }
+      const name = String(body.name ?? "").trim() || path.split("/").filter(Boolean).pop() || "";
+      if (state.libraries.some((library) => library.name.toLowerCase() === name.toLowerCase())) {
+        return jsonResponse(422, { detail: `A library named '${name}' already exists` });
+      }
+      const library: LibraryContract = { id: state.nextId++, name, path, available: true };
+      state.libraries.push(library);
+      return jsonResponse(201, library);
+    }
+    const libraryMatch = url.pathname.match(/^\/api\/libraries\/(\d+)$/);
+    if (libraryMatch && method === "DELETE") {
+      const id = Number(libraryMatch[1]);
+      const existing = state.libraries.find((library) => library.id === id);
+      if (!existing) return jsonResponse(404, { detail: "Library not found" });
+      state.libraries = state.libraries.filter((library) => library.id !== id);
+      return jsonResponse(204);
+    }
+    if (url.pathname === "/api/output-directory" && method === "GET") {
+      return jsonResponse(200, state.output_directory);
+    }
+    if (url.pathname === "/api/output-directory" && method === "PUT") {
+      const path = String(body.path ?? "").trim();
+      if (!path.startsWith("/")) {
+        return jsonResponse(422, { detail: "Output directory must be an absolute path" });
+      }
+      state.output_directory = { path, configured: true, available: true };
+      return jsonResponse(200, state.output_directory);
     }
     if (url.pathname === "/api/notifications" && method === "GET") {
       return jsonResponse(200, state.notifications);
@@ -207,7 +259,7 @@ export function installMockBackend(state: MockState) {
       const target = state.notifications.find((candidate) => candidate.id === Number(notificationMatch[1]));
       if (!target) return jsonResponse(404, { detail: "Notification target not found" });
       if (notificationMatch[2] && method === "POST") {
-        return jsonResponse(200, { ok: true, message: "Mock notification sent" });
+        return jsonResponse(200, state.notification_test_result);
       }
       if (method === "PATCH") {
         if (body.name !== undefined) target.name = body.name;

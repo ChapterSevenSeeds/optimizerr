@@ -4,9 +4,12 @@ export const api = new OptimizerrApi();
 
 export type {
   JobContract,
+  LibraryContract,
   NotificationContract,
   NotificationCreate,
+  NotificationTestResult,
   NotificationUpdate,
+  OutputDirectoryContract,
   ProgressContract,
   SettingsContract,
   StatsResponseContract,

@@ -99,8 +99,12 @@ function JobListItem({ job, onRetry, retrying }: { job: JobContract; onRetry: (i
             </Button>
           ) : null}
         </Group>
-        {(job.state === "failed" || job.state === "blocked") && job.error_string ? (
-          <Text size="xs" c="red" style={{ overflowWrap: "anywhere" }}>
+        {job.error_string ? (
+          <Text
+            size="xs"
+            c={job.state === "failed" || job.state === "blocked" ? "red" : "orange"}
+            style={{ overflowWrap: "anywhere" }}
+          >
             {job.error_string}
           </Text>
         ) : null}
@@ -208,6 +212,17 @@ export default function DashboardPage() {
     refetchInterval: 2000,
   });
 
+  const librariesQuery = useQuery({
+    queryKey: ["libraries"],
+    queryFn: async () => (await api.api.listLibraries({ cache: "no-store" })).data,
+    refetchInterval: 5000,
+  });
+  const outputQuery = useQuery({
+    queryKey: ["output-directory"],
+    queryFn: async () => (await api.api.getOutputDirectory({ cache: "no-store" })).data,
+    refetchInterval: 5000,
+  });
+
   const retryMutation = useMutation({
     mutationFn: async (jobId: number) => {
       await api.api.retryJob(jobId);
@@ -230,6 +245,25 @@ export default function DashboardPage() {
   }
   if (!stats) {
     return <Text c="dimmed">Connecting…</Text>;
+  }
+
+  const libraries = librariesQuery.data;
+  const outputDir = outputQuery.data;
+  const setupIssues: string[] = [];
+  if (libraries !== undefined && libraries.length === 0) {
+    setupIssues.push("No libraries are configured. Add one on the Settings tab.");
+  }
+  if (outputDir !== undefined && !outputDir.configured) {
+    setupIssues.push("No output directory is configured. Set one on the Settings tab.");
+  }
+  const unavailableLibraries = (libraries ?? []).filter((library) => !library.available);
+  if (unavailableLibraries.length > 0) {
+    setupIssues.push(
+      `Unavailable libraries: ${unavailableLibraries.map((library) => library.name).join(", ")}.`,
+    );
+  }
+  if (outputDir?.configured && !outputDir.available) {
+    setupIssues.push(`Output directory is unavailable: ${outputDir.path ?? ""}`);
   }
 
   const activeJobs = stats.jobs.filter((job) => ACTIVE_STATES.has(job.state));
@@ -260,6 +294,15 @@ export default function DashboardPage() {
       {retryMutation.isError ? (
         <Alert color="red" title="Retry failed">
           {getErrorMessage(retryMutation.error)}
+        </Alert>
+      ) : null}
+      {setupIssues.length > 0 ? (
+        <Alert color="orange" title="Setup needed" data-testid="setup-banner">
+          {setupIssues.map((issue) => (
+            <Text key={issue} size="sm">
+              {issue}
+            </Text>
+          ))}
         </Alert>
       ) : null}
 
