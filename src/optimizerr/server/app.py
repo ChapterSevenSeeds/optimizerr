@@ -13,7 +13,8 @@ from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager
 from optimizerr.live import register_live_channel
 from optimizerr.server.api import libraries, media_files, notifications, settings, workers
-from optimizerr.server.live import LiveConsumer, LiveUpdates
+from optimizerr.server.api.live import LiveConsumer, send_updates
+from optimizerr.server.live import LiveUpdates
 from optimizerr.server.media_files import MediaFiles
 from optimizerr.server.notifications import NotificationService
 from optimizerr.server.rate_limiter import TransferRateLimiter
@@ -40,13 +41,14 @@ def create_server_app(server_settings: ServerSettings | None) -> FastAPI:
         started = app_settings.start_workers_automatically
         pool = WorkerPool(server_settings, db, limiter, live, notifier, media_files, started)
         scanner = Scanner(db, live, pool)
-        app.state.services = Services(
+        services = Services(
             server_settings, db, limiter, live, notifier, media_files, pool, scanner
         )
+        app.state.services = services
 
         await pool.open()
         background = [
-            asyncio.create_task(live.run()),
+            asyncio.create_task(send_updates(services)),
             asyncio.create_task(scanner.run()),
             asyncio.create_task(pool.requeue_interrupted()),
         ]

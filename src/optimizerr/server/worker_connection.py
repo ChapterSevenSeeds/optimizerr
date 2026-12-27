@@ -68,7 +68,10 @@ class WorkerConnection:
         failures = 0
         while True:
             try:
-                async with connect(self._live_url, additional_headers=self._headers) as websocket:
+                # The delay is for localhost on Windows, where trying IPv6 first takes 2 seconds.
+                async with connect(
+                    self._live_url, additional_headers=self._headers, happy_eyeballs_delay=0.25
+                ) as websocket:
                     async for frame in websocket:
                         self._receive(frame)
                         failures = 0

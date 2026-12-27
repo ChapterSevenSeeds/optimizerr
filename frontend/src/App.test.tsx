@@ -59,6 +59,19 @@ it("retries an errored file and shows why a request was refused", async () => {
   expect(await screen.findByText("The file is no longer errored")).toBeInTheDocument();
 });
 
+it("shows whether a worker is connected", async () => {
+  const [worker] = backend.workers;
+  backend.workers = [
+    { ...worker, id: 1, online: false },
+    { ...worker, id: 2, online: false, error: "Connection refused" },
+    { ...worker, id: 3, online: false, enabled: false },
+  ];
+  await openApp();
+  expect(await screen.findByTestId("worker-1")).toHaveTextContent("Connecting");
+  expect(screen.getByTestId("worker-2")).toHaveTextContent("Offline");
+  expect(screen.getByTestId("worker-3")).toHaveTextContent("Disabled");
+});
+
 it("explains what is missing in the setup", async () => {
   backend.workers = [];
   backend.libraries[0].available = false;
@@ -76,13 +89,18 @@ it("starts the workers when that does not happen automatically", async () => {
   expect(backend.changes).toEqual([["POST", "/api/workers/start", null]]);
 });
 
-it("loads data again when the server says it changed, or is back", async () => {
+it("shows what the server sends, and loads everything again when it is back", async () => {
   await openApp();
   await screen.findByText("Eraserhead.mkv");
 
-  backend.workers[0].job!.path = "/media/Movies/Fargo.mkv";
-  act(() => backend.socket!.receive({ action: "changed", payload: ["workers"] }));
+  const [worker] = backend.workers;
+  const job = { ...worker.job, path: "/media/Movies/Fargo.mkv" };
+  act(() => backend.socket!.receive({ action: "workers", payload: [{ ...worker, job }] }));
   expect(await screen.findByText("Fargo.mkv")).toBeInTheDocument();
+
+  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", error: null }];
+  act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
+  expect(await screen.findByText("Heat.mkv")).toBeInTheDocument();
 
   const lost = backend.socket!;
   act(() => lost.onclose({ code: 1006 }));
@@ -143,6 +161,7 @@ it("adds and removes libraries", async () => {
   await user.click(screen.getByRole("button", { name: "Add library" }));
 
   const library = within(await screen.findByTestId("library-1"));
+  expect(library.getByText("1,234 videos in 56 folders, 7.5 TiB")).toBeInTheDocument();
   await user.click(library.getByRole("button", { name: "Remove" }));
   await user.click(library.getByRole("button", { name: "Remove" }));
   await waitFor(() =>

@@ -70,7 +70,7 @@ Good to know:
 - A missing or empty library counts as unmounted: its files are left alone until it is back.
 - Workers keep going when the server restarts or the connection drops, and the server continues where they are when it is back. That works because a worker remembers its file, and every step skips what is already done.
 - When a worker itself restarts, or stays away for 5 minutes, its file goes back to the queue and starts over.
-- Nothing polls: workers push their state to the server, and the server tells the web UI what changed, both over a [ChanX](https://github.com/chanx-dev/chanx) WebSocket. Files and commands go over HTTP.
+- Nothing polls: workers push their state to the server, and the server pushes it on to the web UI, both over a [ChanX](https://github.com/chanx-dev/chanx) WebSocket. Files and commands go over HTTP.
 
 ## Development
 
@@ -99,8 +99,7 @@ npm run generate-api                # after changing the server's API
 | `server/scanner.py` | Finds and queues new and changed files, and forgets deleted ones. |
 | `server/worker_pool.py` | Hands queued files to workers. |
 | `server/worker_connection.py` | Talks to one worker. |
-| `server/live.py` | Tells the web UI what changed. |
-| `server/api/` | What the web UI uses. |
+| `server/api/` | What the web UI uses. `live.py` pushes changes to it. |
 | `worker/` | The worker's API and ffmpeg. |
 | `protocol.py` | What the server and workers send each other. Increase `PROTOCOL_VERSION` when it changes. |
 

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Badge, Button, Card, Group, Stack, Text, TextInput, Title } from "@mantine/core";
 import { api, type LibraryInfo } from "../../api/client";
 import ErrorAlert from "../../components/ErrorAlert";
+import { formatBytes } from "../../format";
 
 export default function LibrariesCard() {
   const [name, setName] = useState("");
@@ -69,6 +70,10 @@ export default function LibrariesCard() {
               </Group>
               <Text size="sm" c="dimmed" className="path">
                 {library.path}
+              </Text>
+              <Text size="sm" c="dimmed">
+                {library.video_count.toLocaleString()} videos in {library.folder_count.toLocaleString()} folders,{" "}
+                {formatBytes(library.size_bytes)}
               </Text>
             </div>
             <Button size="xs" variant="light" color="red" onClick={() => confirmRemove(library)}>

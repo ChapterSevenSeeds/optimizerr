@@ -4,7 +4,7 @@ import { OptimizerrApi } from "./Api";
 // Without a format, error details of endpoints that return nothing are not parsed.
 export const { api } = new OptimizerrApi({ baseApiParams: { format: "json" } });
 
-export type { LibraryInfo, MediaFileInfo, NotificationInfo, SettingsInput, WorkerInfo } from "./Api";
+export type { LibraryInfo, MediaFileInfo, NotificationInfo, SettingsInfo, SettingsInput, WorkerInfo } from "./Api";
 
 export function createQueryClient(): QueryClient {
   const queryClient: QueryClient = new QueryClient({

@@ -293,17 +293,29 @@ def test_file_that_is_still_being_copied_is_left_alone(stack: Stack, video_4k: P
     stack.wait_for("finished", "Movie.mkv")
 
 
-def test_ui_is_told_what_changed(stack: Stack, video_4k: Path) -> None:
+def test_ui_receives_the_same_data_as_from_the_api(stack: Stack, video_4k: Path) -> None:
     assert stack.server is not None
+    (stack.library / "Action" / "Old").mkdir(parents=True)
     with connect(f"{stack.server.url.replace('http', 'ws')}/api/live") as live:
-        shutil.copy(video_4k, stack.library / "Movie.mkv")
+        shutil.copy(video_4k, stack.library / "Action" / "Old" / "Movie.mkv")
         stack.add_library()
         stack.add_worker()
-        topics: set[str] = set()
-        while topics != {"files", "libraries", "settings", "workers"}:
+        stack.wait_for("finished", "Movie.mkv")
+        expected = {name: stack.api.get(f"/{name}").json() for name in ("libraries", "settings")}
+        expected["files_changed"] = None
+        [library] = expected["libraries"]
+        assert (library["video_count"], library["folder_count"]) == (1, 2)
+        assert library["size_bytes"] == video_4k.stat().st_size
+
+        received: dict[str, Any] = {}
+
+        def is_up_to_date() -> bool:
             message = json.loads(live.recv(timeout=20))
-            assert message["action"] == "changed"
-            topics.update(message["payload"])
+            received[message["action"]] = message["payload"]
+            has_worker = any(worker["online"] for worker in received.get("workers", []))
+            return has_worker and expected.items() <= received.items()
+
+        wait_until(is_up_to_date, "all data to arrive")
 
 
 def test_two_workers_share_the_queue(stack: Stack, video_4k: Path) -> None:

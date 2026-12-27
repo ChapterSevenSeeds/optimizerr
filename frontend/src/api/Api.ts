@@ -26,6 +26,12 @@ export interface LibraryInfo {
   path: string;
   /** Available */
   available: boolean;
+  /** Video Count */
+  video_count: number;
+  /** Folder Count */
+  folder_count: number;
+  /** Size Bytes */
+  size_bytes: number;
 }
 
 /** LibraryInput */

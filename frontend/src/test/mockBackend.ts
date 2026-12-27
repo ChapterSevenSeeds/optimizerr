@@ -25,7 +25,17 @@ export function createBackend() {
         job: { path: "/media/Movies/Eraserhead.mkv", step: "Transcoding", progress: 0.25, eta_seconds: 5400 },
       },
     ] as WorkerInfo[],
-    libraries: [{ id: 1, name: "Movies", path: "/media/Movies", available: true }] as LibraryInfo[],
+    libraries: [
+      {
+        id: 1,
+        name: "Movies",
+        path: "/media/Movies",
+        available: true,
+        video_count: 1234,
+        folder_count: 56,
+        size_bytes: 7.5 * 1024 ** 4,
+      },
+    ] as LibraryInfo[],
     notifications: [{ id: 1, name: "Discord", url_masked: "discord://••••", enabled: true }] as NotificationInfo[],
     settings: {
       transfer_limit_kbps: 20000,

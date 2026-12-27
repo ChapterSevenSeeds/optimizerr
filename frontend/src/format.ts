@@ -1,5 +1,6 @@
 export function formatBytes(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  const gib = bytes / 1024 ** 3;
+  return gib < 1024 ? `${gib.toFixed(1)} GiB` : `${(gib / 1024).toFixed(1)} TiB`;
 }
 
 export function formatDuration(seconds: number): string {
