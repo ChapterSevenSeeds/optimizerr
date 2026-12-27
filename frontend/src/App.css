@@ -1,25 +1,25 @@
 .app-shell {
-  height: 100vh;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  min-height: 100vh;
+  background: var(--mantine-color-gray-0);
 }
 
-.job-sections {
-  flex: 1;
+.page-scroll {
+  overflow-y: auto;
+}
+
+.job-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: var(--mantine-spacing-md);
-  min-height: 0;
-  overflow: hidden;
 }
 
-@media (min-width: 52rem) {
-  .job-sections {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    grid-template-rows: minmax(0, 1fr);
-    min-height: 200px;
-  }
+.list-scroll {
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.mono {
+  font-family: var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
 }

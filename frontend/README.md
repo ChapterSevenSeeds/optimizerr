@@ -1,6 +1,12 @@
 # Optimizerr frontend
 
-Vite + React + TypeScript + Mantine UI readonly stats interface. The production build is served by the Python backend from `frontend/dist` at `/`.
+Vite + React + TypeScript + Mantine UI for Optimizerr. The production build is served by the Python server from `frontend/dist` at `/`.
+
+## Pages
+
+- **Dashboard** — polls `/api/stats` every 2 seconds: active jobs with progress/ETA, workers, queued/finished/error lists and manual retry.
+- **Workers** — add, edit, test, enable/disable and delete workers via `/api/workers`.
+- **Settings** — global transfer limit (`/api/settings`) and Apprise notification targets (`/api/notifications`), including send-test actions. Saved worker API keys and Apprise URLs are masked and never returned by the API.
 
 ## Development
 
@@ -10,35 +16,21 @@ npm install
 npm run dev
 ```
 
-The Vite dev server serves the mock `/api/stats` response from `mock-stats.json`, so no Python backend is needed.
+The Vite dev server runs an in-memory mock API for all `/api/*` routes (seeded from `mock-stats.json`), so the UI can be developed without Python.
 
-## Production build and mock server
-
-```sh
-cd frontend
-npm run build
-cd ..
-python3 frontend/mock_server.py
-```
-
-Then open `http://127.0.0.1:8000`.
-
-The mock server is a FastAPI app backed by a simulated store. Configure the simulation with:
+## Tests and build
 
 ```sh
-python3 frontend/mock_server.py \
-  --initial-jobs 5 \
-  --new-job-interval 30 \
-  --min-step-seconds 2 \
-  --max-step-seconds 8
+npm test        # Vitest + Testing Library tests for dashboard, workers, settings and notifications
+npm run build   # tsc --noEmit && vite build
 ```
 
 ## API contract
 
-The backend can emit its OpenAPI document directly from the Python contract types in `src/stats.py`:
+The backend emits one combined OpenAPI document (server UI API plus worker protocol):
 
 ```sh
 python src/main.py openapi
 ```
 
-`npm run generate-api` runs that command, writes the local gitignored `frontend/openapi.json`, and regenerates the typed fetch client and API contracts in `src/api/Api.ts` with `swagger-typescript-api`. Use `npm run api:check` to ensure the generated code is up to date.
+`npm run generate-api` runs that command, writes the gitignored `frontend/openapi.json`, and regenerates the typed fetch client in `src/api/Api.ts` with `swagger-typescript-api`. Use `npm run api:check` to verify generated code is up to date.

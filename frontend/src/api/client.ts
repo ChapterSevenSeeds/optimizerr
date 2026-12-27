@@ -3,15 +3,18 @@ import { OptimizerrApi } from "./Api";
 export const api = new OptimizerrApi();
 
 export type {
-  CopyLocalJobContract,
-  CopyRemoteJobContract,
-  FailedJobContract,
-  FfmpegJobContract,
-  FinishedJobContract,
   JobContract,
+  LibraryContract,
+  NotificationContract,
+  NotificationCreate,
+  NotificationTestResult,
+  NotificationUpdate,
+  OutputDirectoryContract,
   ProgressContract,
-  ProgressUnit,
-  QueuedJobContract,
-  StartingJobContract,
+  SettingsContract,
   StatsResponseContract,
+  WorkerContract,
+  WorkerCreate,
+  WorkerTestResult,
+  WorkerUpdate,
 } from "./Api";

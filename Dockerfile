@@ -26,10 +26,14 @@ COPY --from=openapi-builder /openapi.json ./openapi.json
 COPY frontend/ ./
 RUN npm run generate-api:from-file && npm run build
 
-FROM backend AS runtime
+FROM backend AS worker
+
+EXPOSE 8081
+CMD ["python", "-u", "src/main.py", "worker"]
+
+FROM backend AS server
 
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 EXPOSE 8080
-
 CMD ["python", "-u", "src/main.py", "server"]
