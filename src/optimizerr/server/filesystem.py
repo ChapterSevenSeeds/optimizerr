@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -16,13 +15,6 @@ from optimizerr.shared.media import is_video_file
 log = logging.getLogger(f"optimizerr.{__name__}")
 
 T = TypeVar("T")
-
-# Fallback publication (filesystems without hard links) claims the name with
-# an exclusive placeholder carrying this attempt's token, so a leftover
-# placeholder can be verified as ours before it is removed or overwritten.
-PLACEHOLDER_PREFIX = "optimizerr-placeholder:"
-_PLACEHOLDER_RE = re.compile(rb"^optimizerr-placeholder:[0-9a-fA-F]{32}$")
-PLACEHOLDER_MAX_BYTES = len(PLACEHOLDER_PREFIX) + 32
 
 
 class PendingFileUnavailableError(Exception):
@@ -45,19 +37,14 @@ def read_source_chunk(path: Path, offset: int, length: int) -> bytes:
         return handle.read(length)
 
 
-def run_blocking(func: Callable[..., T], *args: object) -> asyncio.Future[T]:
+async def await_blocking(func: Callable[..., T], *args: object) -> T:
     """Run a blocking call in a thread; wait for it even if the caller is cancelled.
 
     A write or rename already running in a worker thread cannot be interrupted.
     Cleanup code that unlinks files must not race it, so cancellation waits for
     the thread to finish before propagating.
     """
-    loop = asyncio.get_running_loop()
-    return loop.run_in_executor(None, func, *args)
-
-
-async def await_blocking(func: Callable[..., T], *args: object) -> T:
-    future = run_blocking(func, *args)
+    future = asyncio.get_running_loop().run_in_executor(None, func, *args)
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
@@ -123,107 +110,6 @@ def safe_unlink(path: Path) -> None:
         log.warning(f"Failed to remove {path}: {exc}")
 
 
-def _placeholder_token(attempt_id: str) -> bytes:
-    return f"{PLACEHOLDER_PREFIX}{attempt_id}".encode("ascii")
-
-
-def is_publish_placeholder(path: Path) -> bool:
-    """True when the file is one of our publication placeholders."""
-    try:
-        if path.stat().st_size > PLACEHOLDER_MAX_BYTES:
-            return False
-        with path.open("rb") as handle:
-            data = handle.read(PLACEHOLDER_MAX_BYTES + 1)
-    except OSError:
-        return False
-    return _PLACEHOLDER_RE.fullmatch(data) is not None
-
-
-def _remove_placeholder_if_present(target: Path) -> bool:
-    """Remove a verified leftover placeholder. Returns True if target was one."""
-    if not is_publish_placeholder(target):
-        return False
-    try:
-        target.unlink()
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def _remove_owned_placeholder(target: Path, attempt_id: str) -> None:
-    """Remove target only when it still holds this attempt's placeholder token."""
-    token = _placeholder_token(attempt_id)
-    try:
-        if target.stat().st_size != len(token):
-            return
-        with target.open("rb") as handle:
-            if handle.read(len(token) + 1) != token:
-                return
-        target.unlink()
-    except OSError:
-        pass
-
-
-def _write_placeholder_exclusive(target: Path, attempt_id: str) -> None:
-    token = _placeholder_token(attempt_id)
-    with open(target, "xb") as handle:
-        handle.write(token)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-def publish_no_overwrite(pending: Path, target: Path, attempt_id: str) -> None:
-    """Move pending to target without replacing anything foreign.
-
-    Raises FileExistsError when a non-placeholder file is already there.
-    """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
-        # Windows rename refuses to replace an existing destination.
-        try:
-            os.rename(pending, target)
-            return
-        except FileExistsError:
-            if not _remove_placeholder_if_present(target):
-                raise
-            os.rename(pending, target)
-            return
-    try:
-        os.link(pending, target)
-    except FileExistsError:
-        if not _remove_placeholder_if_present(target):
-            raise
-        try:
-            os.link(pending, target)
-        except FileExistsError:
-            raise
-        except OSError:
-            pass
-        else:
-            pending.unlink()
-            return
-    except OSError:
-        pass
-    else:
-        pending.unlink()
-        return
-    # Hard links are unsupported on some network/FUSE mounts: claim the name
-    # exclusively with our placeholder, then replace our own placeholder.
-    try:
-        _write_placeholder_exclusive(target, attempt_id)
-    except FileExistsError:
-        if not _remove_placeholder_if_present(target):
-            raise
-        _write_placeholder_exclusive(target, attempt_id)
-    try:
-        os.replace(pending, target)
-    except BaseException:
-        _remove_owned_placeholder(target, attempt_id)
-        raise
-
-
 def output_root_available(output_dir: Path | None) -> bool:
     """True when the output directory is configured and is an accessible directory.
 
@@ -247,18 +133,6 @@ def path_is_within(path: Path, root: Path) -> bool:
         ) == os.path.normcase(os.path.normpath(str(root)))
     except ValueError:
         return False
-
-
-def inspect_output_path(path: Path) -> str:
-    """Classify a target path as "missing", "placeholder" or "file"."""
-    try:
-        if not path.is_file():
-            return "missing"
-    except OSError:
-        return "missing"
-    if is_publish_placeholder(path):
-        return "placeholder"
-    return "file"
 
 
 def library_root_available(library: Path) -> bool:

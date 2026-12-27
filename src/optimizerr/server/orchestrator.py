@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 from sqlalchemy.exc import IntegrityError
@@ -68,7 +67,6 @@ class Orchestrator:
         )
         self.stats_service = StatsService(db, self.state, limiter, self.worker_pool)
         self.storage_lock = asyncio.Lock()
-        self.worker_change_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
 
     @property
@@ -108,26 +106,6 @@ class Orchestrator:
 
     async def detach_worker(self, worker_id: int) -> None:
         await self.jobs.worker_removed(worker_id)
-
-    @contextlib.asynccontextmanager
-    async def worker_change(self, worker_id: int) -> AsyncIterator[None]:
-        """Serialize worker edits and keep the worker undispatchable throughout."""
-        async with self.worker_change_lock:
-            async with self.state.state_lock:
-                runtime = self.state.workers.get(worker_id)
-                if runtime is not None:
-                    runtime.updating = True
-            try:
-                yield
-            finally:
-                try:
-                    await self.worker_pool.sync_from_db()
-                finally:
-                    async with self.state.state_lock:
-                        runtime = self.state.workers.get(worker_id)
-                        if runtime is not None:
-                            runtime.updating = False
-                    self.jobs.wake()
 
     async def retry_job(self, job_id: int) -> bool:
         return await self.jobs.retry_job(job_id)

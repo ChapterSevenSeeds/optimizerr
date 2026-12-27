@@ -113,7 +113,6 @@ class Job(Base):
     is_hdr: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     output_path: Mapped[str] = mapped_column(Text, nullable=False)
     owns_output: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    publish_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
     failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_string: Mapped[str | None] = mapped_column(Text, nullable=True)

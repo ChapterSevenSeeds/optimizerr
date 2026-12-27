@@ -95,9 +95,7 @@ class WorkerPool:
                         runtime.api_key = row.api_key
                         runtime.enabled = row.enabled
                         if connection_changed:
-                            # Discard health from the old connection; health
-                            # polls started before the change are ignored.
-                            runtime.generation += 1
+                            # Discard health from the old connection.
                             runtime.online = False
                             runtime.status = None
                             runtime.last_ok = None
@@ -140,25 +138,12 @@ class WorkerPool:
 
     async def _poll_worker(self, worker_id: int) -> None:
         runtime = self.state.workers.get(worker_id)
-        if runtime is None or runtime.updating:
+        if runtime is None:
             return
-        generation = runtime.generation
-        url, api_key = runtime.url, runtime.api_key
         try:
-            status = await self.client.get_status(url, api_key, timeout=2.0)
+            status = await self.client.get_status(runtime.url, runtime.api_key, timeout=2.0)
         except (WorkerAuthError, WorkerClientError) as exc:
-            current = self.state.workers.get(worker_id)
-            if (
-                current is not None
-                and current is runtime
-                and current.generation == generation
-                and not current.updating
-            ):
-                runtime.last_error = str(exc)
-            return
-        current = self.state.workers.get(worker_id)
-        if current is not runtime or runtime.generation != generation or runtime.updating:
-            # A stale response from a replaced connection must not change state.
+            runtime.last_error = str(exc)
             return
         was_online = runtime.online
         runtime.online = True
@@ -181,12 +166,10 @@ class WorkerPool:
                 f"Worker {runtime.name} is online (version {status.version}).",
             )
         # Clean up jobs the worker still has that the server no longer owns.
-        # Only do this for a compatible worker, and only through the connection
-        # the status response came from.
         if runtime.protocol_ok and status.job is not None:
             attempt_id = status.job.attempt_id
             if attempt_id not in self.state.active_attempts:
-                await self.client.delete_job(url, api_key, attempt_id)
+                await self.client.delete_job(runtime.url, runtime.api_key, attempt_id)
 
     async def reaper_loop(self) -> None:
         while not self.state.stopping:

@@ -79,35 +79,34 @@ async def update_worker(
     db: DatabaseManager = Depends(get_db),
     orchestrator: Orchestrator = Depends(get_orchestrator),
 ) -> WorkerContract:
-    async with orchestrator.worker_change(worker_id):
-        async with db.session() as session:
-            worker = await session.get(Worker, worker_id)
-            if worker is None:
-                raise HTTPException(status_code=404, detail="Worker not found")
-            new_url = (
-                validate_worker_url(payload.url) if payload.url is not None else worker.url
+    async with db.session() as session:
+        worker = await session.get(Worker, worker_id)
+        if worker is None:
+            raise HTTPException(status_code=404, detail="Worker not found")
+        new_url = (
+            validate_worker_url(payload.url) if payload.url is not None else worker.url
+        )
+        new_key = (
+            payload.api_key.strip()
+            if payload.api_key is not None and payload.api_key.strip()
+            else worker.api_key
+        )
+        connection_changed = new_url != worker.url or new_key != worker.api_key
+        if connection_changed:
+            # Release active work through the old connection first.
+            await orchestrator.jobs.release_worker_attempts(
+                worker_id, f"Worker {worker.name} connection settings changed"
             )
-            new_key = (
-                payload.api_key.strip()
-                if payload.api_key is not None and payload.api_key.strip()
-                else worker.api_key
-            )
-            connection_changed = new_url != worker.url or new_key != worker.api_key
-            if connection_changed:
-                # Release active work through the old connection while dispatch
-                # stays paused, before the new URL/key reach the database.
-                await orchestrator.jobs.release_worker_attempts(
-                    worker_id, f"Worker {worker.name} connection settings changed"
-                )
-            if payload.name is not None:
-                worker.name = payload.name.strip()
-            if payload.url is not None:
-                worker.url = new_url
-            if payload.api_key is not None and payload.api_key.strip():
-                worker.api_key = new_key
-            if payload.enabled is not None:
-                worker.enabled = payload.enabled
-            await session.commit()
+        if payload.name is not None:
+            worker.name = payload.name.strip()
+        if payload.url is not None:
+            worker.url = new_url
+        if payload.api_key is not None and payload.api_key.strip():
+            worker.api_key = new_key
+        if payload.enabled is not None:
+            worker.enabled = payload.enabled
+        await session.commit()
+    await orchestrator.sync_workers_from_db()
     runtime = orchestrator.workers.get(worker_id)
     if runtime is None:
         raise HTTPException(status_code=404, detail="Worker not found")
@@ -124,17 +123,17 @@ async def delete_worker(
     db: DatabaseManager = Depends(get_db),
     orchestrator: Orchestrator = Depends(get_orchestrator),
 ) -> Response:
-    async with orchestrator.worker_change(worker_id):
-        async with db.session() as session:
-            worker = await session.get(Worker, worker_id)
-            if worker is None:
-                raise HTTPException(status_code=404, detail="Worker not found")
-        await orchestrator.detach_worker(worker_id)
-        async with db.session() as session:
-            worker = await session.get(Worker, worker_id)
-            if worker is not None:
-                await session.delete(worker)
-                await session.commit()
+    async with db.session() as session:
+        worker = await session.get(Worker, worker_id)
+        if worker is None:
+            raise HTTPException(status_code=404, detail="Worker not found")
+    await orchestrator.detach_worker(worker_id)
+    async with db.session() as session:
+        worker = await session.get(Worker, worker_id)
+        if worker is not None:
+            await session.delete(worker)
+            await session.commit()
+    await orchestrator.sync_workers_from_db()
     return Response(status_code=204)
 
 

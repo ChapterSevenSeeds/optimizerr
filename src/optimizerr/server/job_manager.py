@@ -3,8 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
-import stat as stat_module
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -24,14 +22,11 @@ from optimizerr.db.models import (
 )
 from optimizerr.server.filesystem import (
     await_blocking,
-    inspect_output_path,
-    is_publish_placeholder,
     library_root_available,
     now_epoch,
     output_root_available,
     path_is_missing,
     path_is_within,
-    publish_no_overwrite,
     safe_unlink,
     stat_file,
 )
@@ -46,7 +41,6 @@ from optimizerr.server.state import (
     CompleteResult,
     DONE,
     FileStat,
-    OutputConflict,
     RuntimeState,
     WAIT,
     WorkerJobFailed,
@@ -89,50 +83,20 @@ StopAttempt = tuple[str, int, int, str]
 OUTPUT_UNAVAILABLE_REASON = "Output directory is unavailable"
 
 
-def inspect_publish_intent(target: Path, pending: Path, size: int) -> str:
-    """Inspect an interrupted publish without moving any file.
+def published_without_record(output_path: Path, pending_path: Path, size: int) -> bool:
+    """True when the rename happened but the job was not marked finished.
 
-    Returns "published", "not_published" or "unknown" (storage unavailable).
-    Only a target of the expected size, or a pending file that is the same file
-    as the target, proves the result was published.
+    A crash or failed commit right after the rename leaves no pending file and
+    an output with exactly the result's size.
     """
     try:
-        pending_stat = pending.stat()
-    except FileNotFoundError:
-        pending_stat = None
+        return (
+            path_is_missing(pending_path)
+            and output_path.is_file()
+            and output_path.stat().st_size == size
+        )
     except OSError:
-        return "unknown"
-    try:
-        target_stat = target.stat()
-    except FileNotFoundError:
-        target_stat = None
-    except OSError:
-        return "unknown"
-    if pending_stat is None:
-        if (
-            target_stat is not None
-            and stat_module.S_ISREG(target_stat.st_mode)
-            and target_stat.st_size == size
-            and not is_publish_placeholder(target)
-        ):
-            return "published"
-        return "not_published"
-    if target_stat is not None:
-        try:
-            same = os.path.samefile(pending, target)
-        except FileNotFoundError:
-            same = False
-        except OSError:
-            return "unknown"
-        if same:
-            try:
-                pending.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                return "unknown"
-            return "published"
-    return "not_published"
+        return False
 
 
 class JobManager:
@@ -253,7 +217,6 @@ class JobManager:
             await self.sleep()
 
     async def run_pass(self) -> None:
-        await self._resolve_publish_intents()
         await self._reconcile_files()
         await self._release_lost_workers()
         await self._requeue_due()
@@ -287,7 +250,6 @@ class JobManager:
                         .where(
                             MediaFile.deleted_at_epoch.is_not(None),
                             Job.state.in_((*IN_FLIGHT_JOB_STATES, "blocked")),
-                            Job.publish_size_bytes.is_(None),
                         )
                     )
                 ).scalars().all()
@@ -373,10 +335,6 @@ class JobManager:
                 select(Job).where(Job.file_id == media.id).order_by(Job.id.desc()).limit(1)
             )
         ).scalar_one_or_none()
-        if latest is not None and latest.publish_size_bytes is not None:
-            # An unresolved publication must be resolved before the job can be
-            # cancelled, released or re-planned.
-            return None, False
         now = now_epoch()
         run_after = now + self.settings.settle_seconds
         stopped: StopAttempt | None = None
@@ -503,10 +461,7 @@ class JobManager:
 
         def _inspect() -> Path | None:
             try:
-                if (
-                    inspect_output_path(canonical) == "file"
-                    and canonical.stat().st_mtime_ns > media.mtime_ns
-                ):
+                if canonical.is_file() and canonical.stat().st_mtime_ns > media.mtime_ns:
                     return canonical
             except OSError:
                 pass
@@ -558,8 +513,7 @@ class JobManager:
     async def _untracked_output_exists(
         self, session, media: MediaFile, output_path: Path
     ) -> bool:
-        presence = await asyncio.to_thread(inspect_output_path, output_path)
-        if presence != "file":
+        if await asyncio.to_thread(path_is_missing, output_path):
             return False
         owned = (
             await session.execute(
@@ -677,54 +631,11 @@ class JobManager:
         job.attempt_id = None
         job.worker_id = None
         job.run_after_epoch = None
-        job.publish_size_bytes = None
         job.updated_at_epoch = now
-
-    def _output_path_allowed(self, job: Job) -> bool:
-        output_dir = self.storage.output_dir
-        return output_dir is not None and path_is_within(Path(job.output_path), output_dir)
-
-    async def _resolve_intent_on_row(self, job: Job, now: float) -> str:
-        """Inspect and apply one publish intent without moving files.
-
-        Returns "unknown" (storage unavailable, intent kept), "published"
-        (job marked finished) or "not_published" (intent cleared).
-        """
-        size = job.publish_size_bytes
-        attempt_id = job.attempt_id
-        if size is None:
-            return "not_published"
-        if attempt_id is None:
-            job.publish_size_bytes = None
-            job.updated_at_epoch = now
-            return "not_published"
-        if not await asyncio.to_thread(output_root_available, self.storage.output_dir):
-            return "unknown"
-        target = Path(job.output_path)
-        pending = pending_path_for(target, attempt_id)
-        outcome = await asyncio.to_thread(inspect_publish_intent, target, pending, size)
-        if outcome == "unknown":
-            return "unknown"
-        job.publish_size_bytes = None
-        job.updated_at_epoch = now
-        if outcome == "published":
-            job.state = "finished"
-            job.owns_output = True
-            job.error_string = None
-            job.run_after_epoch = None
-            job.attempt_id = None
-            return "published"
-        return "not_published"
 
     async def recover(self) -> None:
-        """Reconcile active jobs after a server restart.
-
-        Recovery never moves files. It records a publication that already
-        happened and leaves anything uncertain for the next pass.
-        """
-        finished_notifications: list[tuple[str, str]] = []
+        """Reconcile active jobs after a server restart."""
         stop_attempts: list[StopAttempt] = []
-        unresolved: set[str] = set()
         async with self.state.state_lock:
             async with self.db.session() as session:
                 active = (
@@ -739,35 +650,6 @@ class JobManager:
                     original_attempt = job.attempt_id
                     original_worker = job.worker_id
                     original_output = job.output_path
-                    if job.publish_size_bytes is not None:
-                        if not self._output_path_allowed(job):
-                            job.publish_size_bytes = None
-                            self._cancel_job(job, "Output directory changed", now)
-                            if original_attempt is not None and original_worker is not None:
-                                stop_attempts.append(
-                                    (original_attempt, original_worker, job.id, original_output)
-                                )
-                            continue
-                        intent_outcome = await self._resolve_intent_on_row(job, now)
-                        if intent_outcome == "unknown":
-                            # Keep the attempt reserved (without a runner) so
-                            # nothing cancels it or deletes the worker's result.
-                            if job.attempt_id is not None and job.worker_id is not None:
-                                self.state.active_attempts[job.attempt_id] = AttemptRuntime(
-                                    attempt_id=job.attempt_id,
-                                    job_id=job.id,
-                                    worker_id=job.worker_id,
-                                )
-                                self.state.progress[job.id] = None
-                                unresolved.add(job.attempt_id)
-                            continue
-                        if intent_outcome == "published":
-                            finished_notifications.append((media.source_path, job.output_path))
-                            if original_attempt is not None and original_worker is not None:
-                                stop_attempts.append(
-                                    (original_attempt, original_worker, job.id, original_output)
-                                )
-                            continue
                     if media.deleted_at_epoch is not None:
                         self._cancel_job(job, "Source was deleted", now)
                         if original_attempt is not None and original_worker is not None:
@@ -813,121 +695,11 @@ class JobManager:
                 output_path=Path(output_path),
             )
         await self._sweep_orphan_pending()
-        for source_path, output_path in finished_notifications:
-            log.info(f"Finished optimizing {source_path} -> {output_path} (recovered publish)")
-            self.notifications.notify(
-                "Optimization finished",
-                f"Finished optimizing {source_path} to {output_path}",
-            )
         for attempt_id in list(self.state.active_attempts):
-            if attempt_id in unresolved:
-                continue
             self._spawn_runner(attempt_id)
         if self.state.active_attempts:
             log.info(f"Recovered {len(self.state.active_attempts)} active job(s) after restart")
         self.wake()
-
-    async def _resolve_publish_intents(self) -> None:
-        """Resolve publish intents left on live/active jobs between passes."""
-        notifications: list[tuple[str, str]] = []
-        stop_attempts: list[StopAttempt] = []
-        resume: list[str] = []
-        changed = False
-        async with self.state.state_lock:
-            async with self.db.session() as session:
-                rows = (
-                    await session.execute(
-                        select(Job, MediaFile)
-                        .join(MediaFile, Job.file_id == MediaFile.id)
-                        .where(
-                            Job.publish_size_bytes.is_not(None),
-                            Job.state.in_(ACTIVE_JOB_STATES),
-                        )
-                    )
-                ).all()
-                now = now_epoch()
-                for job, media in rows:
-                    original_attempt = job.attempt_id
-                    original_worker = job.worker_id
-                    original_output = job.output_path
-                    if not self._output_path_allowed(job):
-                        job.publish_size_bytes = None
-                        self._cancel_job(job, "Output directory changed", now)
-                        changed = True
-                        if original_attempt is not None and original_worker is not None:
-                            stop_attempts.append(
-                                (original_attempt, original_worker, job.id, original_output)
-                            )
-                        continue
-                    intent_outcome = await self._resolve_intent_on_row(job, now)
-                    if intent_outcome == "unknown":
-                        continue
-                    changed = True
-                    if intent_outcome == "published":
-                        notifications.append((media.source_path, job.output_path))
-                        if original_attempt is not None and original_worker is not None:
-                            stop_attempts.append(
-                                (original_attempt, original_worker, job.id, original_output)
-                            )
-                        continue
-                    if media.deleted_at_epoch is not None:
-                        self._cancel_job(job, "Source was deleted", now)
-                        if original_attempt is not None and original_worker is not None:
-                            stop_attempts.append(
-                                (original_attempt, original_worker, job.id, original_output)
-                            )
-                        continue
-                    if job.file_revision != media.revision:
-                        self._cancel_job(job, "Source changed", now)
-                        if original_attempt is not None and original_worker is not None:
-                            stop_attempts.append(
-                                (original_attempt, original_worker, job.id, original_output)
-                            )
-                        continue
-                    if (
-                        original_attempt is None
-                        or original_worker is None
-                        or original_worker not in self.state.workers
-                    ):
-                        job.state = "pending"
-                        job.error_string = None
-                        job.attempt_id = None
-                        job.worker_id = None
-                        job.run_after_epoch = now
-                        job.updated_at_epoch = now
-                        continue
-                    runtime = self.state.active_attempts.get(original_attempt)
-                    if runtime is None:
-                        runtime = AttemptRuntime(
-                            attempt_id=original_attempt,
-                            job_id=job.id,
-                            worker_id=original_worker,
-                        )
-                        self.state.active_attempts[original_attempt] = runtime
-                        self.state.progress[job.id] = None
-                    if runtime.task is None:
-                        resume.append(original_attempt)
-                if changed:
-                    await session.commit()
-        for attempt_id, worker_id, job_id, output_path in stop_attempts:
-            await self._stop_attempt(
-                attempt_id,
-                worker_id,
-                "Publish intent resolved",
-                job_id=job_id,
-                output_path=Path(output_path),
-            )
-        for attempt_id in resume:
-            if not self.state.stopping:
-                self._spawn_runner(attempt_id)
-        for source_path, output_path in notifications:
-            log.info(f"Finished optimizing {source_path} -> {output_path} (recovered publish)")
-            self.notifications.notify(
-                "Optimization finished",
-                f"Finished optimizing {source_path} to {output_path}",
-            )
-        if changed:
-            self.wake()
 
     async def _sweep_orphan_pending(self) -> None:
         output_dir = self.storage.output_dir
@@ -1271,8 +1043,6 @@ class JobManager:
         now = time.monotonic()
         available: list[WorkerRuntime] = []
         for runtime in self.state.workers.values():
-            if runtime.updating:
-                continue
             if not runtime.enabled or not runtime.online or not runtime.protocol_ok:
                 continue
             if runtime.id in busy or runtime.cooldown_until > now:
@@ -1635,9 +1405,7 @@ class JobManager:
                 job = (
                     await session.execute(select(Job).where(Job.attempt_id == attempt_id))
                 ).scalar_one_or_none()
-                if job is None or job.publish_size_bytes is not None:
-                    # An unresolved publish intent is owned by complete() or
-                    # _resolve_publish_intents() and must not be disturbed.
+                if job is None:
                     return
                 job_id = job.id
                 output_path = job.output_path
@@ -1646,7 +1414,6 @@ class JobManager:
                 job.attempt_id = None
                 job.worker_id = None
                 job.error_string = None
-                job.publish_size_bytes = None
                 job.run_after_epoch = now + delay_seconds
                 job.updated_at_epoch = now
                 await session.commit()
@@ -1673,7 +1440,6 @@ class JobManager:
                     job is None
                     or job.attempt_id != info.attempt_id
                     or job.state not in ACTIVE_JOB_STATES
-                    or job.publish_size_bytes is not None
                 ):
                     return
                 now = now_epoch()
@@ -1682,7 +1448,6 @@ class JobManager:
                 job.error_string = error_string
                 job.attempt_id = None
                 job.worker_id = info.worker_id
-                job.publish_size_bytes = None
                 job.updated_at_epoch = now
                 if job.failure_count < self.settings.max_processing_tries:
                     job.run_after_epoch = now + self.settings.scan_interval_seconds
@@ -1713,6 +1478,26 @@ class JobManager:
         except OSError:
             return False
 
+    async def already_published(self, info: AttemptInfo, result_size: int) -> bool:
+        """True when an earlier publish of this result was never recorded."""
+        pending_path = pending_path_for(info.output_path, info.attempt_id)
+        if not await asyncio.to_thread(
+            published_without_record, info.output_path, pending_path, result_size
+        ):
+            return False
+        # An owned output is either this source's older one, still waiting to be
+        # replaced, or a same-stem sibling's. Both can have the same size.
+        async with self.db.session() as session:
+            owned = (
+                await session.execute(
+                    select(Job.id).where(
+                        Job.output_path == str(info.output_path),
+                        Job.owns_output.is_(True),
+                    )
+                )
+            ).first()
+        return owned is None
+
     async def complete(
         self, info: AttemptInfo, result_size: int, pending_path: Path
     ) -> CompleteResult:
@@ -1720,10 +1505,10 @@ class JobManager:
 
         Returns what the runner should do next. Storage outages wait without
         losing finished work; conflicts block the job without using retries.
+        The whole step holds state_lock, so an output directory or library
+        change cannot land between the checks, the rename and the commit.
         """
-        action: str | None = None
-        message: str | None = None
-        output_path = str(info.output_path)
+        finished = False
         async with self.state.state_lock:
             async with self.db.session() as session:
                 job = await session.get(Job, info.job_id)
@@ -1736,195 +1521,91 @@ class JobManager:
                 ):
                     return DONE
                 now = now_epoch()
-                if job.publish_size_bytes is not None:
-                    if not self._output_path_allowed(job):
-                        job.publish_size_bytes = None
-                        self._cancel_job(job, "Output directory changed", now)
-                        await session.commit()
-                        action = "dispose"
-                    else:
-                        intent_outcome = await self._resolve_intent_on_row(job, now)
-                        if intent_outcome == "unknown":
-                            return WAIT
-                        await session.commit()
-                        if intent_outcome == "published":
-                            output_path = job.output_path
-                            action = "published"
-                        # "not_published": intent cleared; continue normally.
-                if action is None:
-                    stat_error = False
-                    try:
-                        stat = await asyncio.to_thread(stat_file, info.source_path)
-                    except OSError:
-                        stat = None
-                        stat_error = True
-                    if not stat_error and stat is None:
-                        library = self._library_for(media)
-                        if library is None or not await asyncio.to_thread(
-                            library_root_available, library.path
-                        ):
-                            log.error(
-                                f"Library for {info.source_path} is unavailable; postponing completion"
-                            )
-                            stat_error = True
-                    if stat_error:
-                        action = "wait"
-                    elif stat is None:
-                        media.deleted_at_epoch = now
-                        self._cancel_job(job, "Source was deleted", now)
-                        await session.commit()
-                        action = "dispose"
-                    elif stat.size != info.source_size_bytes or stat.mtime_ns != info.source_mtime_ns:
-                        media.size_bytes = stat.size
-                        media.mtime_ns = stat.mtime_ns
-                        media.revision += 1
-                        self._cancel_job(job, "Source changed", now)
-                        await session.commit()
-                        action = "dispose"
-                    elif (
-                        job.file_revision != media.revision
-                        or media.deleted_at_epoch is not None
-                    ):
-                        self._cancel_job(job, "Source changed", now)
-                        await session.commit()
-                        action = "dispose"
-                    elif not await asyncio.to_thread(
-                        output_root_available, self.storage.output_dir
+                try:
+                    stat = await asyncio.to_thread(stat_file, info.source_path)
+                except OSError:
+                    return WAIT
+                if stat is None:
+                    library = self._library_for(media)
+                    if library is None or not await asyncio.to_thread(
+                        library_root_available, library.path
                     ):
                         log.error(
-                            f"Output directory is unavailable; postponing completion of {info.source_path}"
+                            f"Library for {info.source_path} is unavailable; postponing completion"
                         )
-                        action = "wait"
-                    elif not await asyncio.to_thread(
-                        self._pending_copy_complete, pending_path, result_size
-                    ):
-                        action = "redownload"
-                        message = f"Incomplete result copy: expected {result_size} bytes"
+                        return WAIT
+                    media.deleted_at_epoch = now
+                    self._cancel_job(job, "Source was deleted", now)
+                elif stat.size != info.source_size_bytes or stat.mtime_ns != info.source_mtime_ns:
+                    media.size_bytes = stat.size
+                    media.mtime_ns = stat.mtime_ns
+                    media.revision += 1
+                    self._cancel_job(job, "Source changed", now)
+                elif job.file_revision != media.revision or media.deleted_at_epoch is not None:
+                    self._cancel_job(job, "Source changed", now)
+                elif not await asyncio.to_thread(output_root_available, self.storage.output_dir):
+                    log.error(
+                        f"Output directory is unavailable; postponing completion of {info.source_path}"
+                    )
+                    return WAIT
+                elif await self.already_published(info, result_size):
+                    finished = True
+                elif not await asyncio.to_thread(
+                    self._pending_copy_complete, pending_path, result_size
+                ):
+                    runtime = self.state.active_attempts.get(info.attempt_id)
+                    if runtime is not None:
+                        runtime.downloaded = False
+                    return CompleteResult(
+                        "redownload", f"Incomplete result copy: expected {result_size} bytes"
+                    )
+                else:
+                    conflict = await self._conflict_for(session, media, info.output_path)
+                    if conflict is not None:
+                        self._block_job(job, conflict, now)
+                        log.error(f"Skipping {info.source_path}: {conflict}: {info.output_path}")
                     else:
-                        conflict: str | None = None
-                        owned = False
                         try:
-                            owned = await self._publish_conflict_check(session, job)
-                        except OutputConflict as exc:
-                            conflict = str(exc)
-                        if conflict is not None:
-                            self._block_job(job, conflict, now)
-                            log.error(
-                                f"Skipping {info.source_path}: {conflict}: {job.output_path}"
+                            await await_blocking(pending_path.replace, info.output_path)
+                        except OSError as exc:
+                            if not await asyncio.to_thread(
+                                output_root_available, self.storage.output_dir
+                            ):
+                                return WAIT
+                            return CompleteResult(
+                                "retry_publish", f"Could not publish result: {exc}"
                             )
-                            await session.commit()
-                            action = "dispose"
-                        else:
-                            # Persist the publish intent before renaming so a
-                            # crash after the rename can be reconciled.
-                            job.publish_size_bytes = result_size
-                            job.updated_at_epoch = now
-                            try:
-                                await session.commit()
-                            except Exception:
-                                await session.rollback()
-                                log.exception(
-                                    f"Could not record publish intent for job {info.job_id}"
-                                )
-                                action = "retry_publish"
-                                message = "Could not record publish intent"
-                            else:
-                                # Publish while still holding state_lock, so an
-                                # output directory or library change cannot land
-                                # between the checks, the move and the commit.
-                                target = Path(job.output_path)
-                                publish_error: OSError | None = None
-                                try:
-                                    if owned:
-                                        await await_blocking(pending_path.replace, target)
-                                    else:
-                                        await await_blocking(
-                                            publish_no_overwrite,
-                                            pending_path,
-                                            target,
-                                            info.attempt_id,
-                                        )
-                                except FileExistsError:
-                                    conflict = "good output path already exists"
-                                except OSError as exc:
-                                    publish_error = exc
-                                if conflict is not None:
-                                    self._block_job(job, conflict, now)
-                                    log.error(
-                                        f"Skipping {info.source_path}: {conflict}: {job.output_path}"
-                                    )
-                                    await session.commit()
-                                    action = "dispose"
-                                elif publish_error is not None:
-                                    if not await asyncio.to_thread(
-                                        output_root_available, self.storage.output_dir
-                                    ):
-                                        log.error(
-                                            "Output directory is unavailable; postponing "
-                                            f"publication of {info.source_path}"
-                                        )
-                                        return WAIT
-                                    job.publish_size_bytes = None
-                                    await session.commit()
-                                    action = "retry_publish"
-                                    message = f"Could not publish result: {publish_error}"
-                                else:
-                                    job.state = "finished"
-                                    job.owns_output = True
-                                    job.publish_size_bytes = None
-                                    job.error_string = None
-                                    job.run_after_epoch = None
-                                    job.attempt_id = None
-                                    job.worker_id = (
-                                        info.worker_id
-                                        if info.worker_id in self.state.workers
-                                        else None
-                                    )
-                                    job.updated_at_epoch = now_epoch()
-                                    try:
-                                        await session.commit()
-                                    except Exception:
-                                        # Leave the publish intent and the
-                                        # worker's result for the next pass.
-                                        await session.rollback()
-                                        log.exception(
-                                            f"Published job {info.job_id} but could not record "
-                                            "completion; intent kept for recovery"
-                                        )
-                                        return DONE
-                                    action = "published"
-        if action == "wait":
-            return WAIT
-        if action == "redownload":
-            runtime = self.state.active_attempts.get(info.attempt_id)
-            if runtime is not None:
-                runtime.downloaded = False
-            return CompleteResult("redownload", message)
-        if action == "retry_publish":
-            return CompleteResult("retry_publish", message)
-        if action == "dispose":
-            await self._dispose_attempt(
-                info.attempt_id,
-                info.job_id,
-                worker_id=info.worker_id,
-                pending_path=pending_path,
-            )
-            self.wake()
-            return DONE
-        if action == "published":
-            await self._dispose_attempt(
-                info.attempt_id,
-                info.job_id,
-                worker_id=info.worker_id,
-                pending_path=pending_path,
-            )
-            log.info(f"Finished optimizing {info.source_path} -> {output_path}")
+                        finished = True
+                if finished:
+                    job.state = "finished"
+                    job.owns_output = True
+                    job.error_string = None
+                    job.run_after_epoch = None
+                    job.attempt_id = None
+                    job.worker_id = (
+                        info.worker_id if info.worker_id in self.state.workers else None
+                    )
+                    job.updated_at_epoch = now_epoch()
+                try:
+                    await session.commit()
+                except Exception as exc:
+                    # The next try finds an output that is already published.
+                    await session.rollback()
+                    log.exception(f"Could not record the outcome of job {info.job_id}")
+                    return CompleteResult("retry_publish", f"Could not record outcome: {exc}")
+        await self._dispose_attempt(
+            info.attempt_id,
+            info.job_id,
+            worker_id=info.worker_id,
+            pending_path=pending_path,
+        )
+        if finished:
+            log.info(f"Finished optimizing {info.source_path} -> {info.output_path}")
             self.notifications.notify(
                 "Optimization finished",
-                f"Finished optimizing {info.source_path} to {output_path}",
+                f"Finished optimizing {info.source_path} to {info.output_path}",
             )
-            self.wake()
-            return DONE
+        self.wake()
         return DONE
 
     def _block_job(self, job: Job, conflict: str, now: float) -> None:
@@ -1932,40 +1613,7 @@ class JobManager:
         job.error_string = conflict
         job.attempt_id = None
         job.run_after_epoch = now + self.settings.scan_interval_seconds
-        job.publish_size_bytes = None
         job.updated_at_epoch = now
-
-    async def _publish_conflict_check(self, session, job: Job) -> bool:
-        """Return True when this file already owns the target (replace allowed)."""
-        target = Path(job.output_path)
-        other = (
-            await session.execute(
-                select(Job.id)
-                .join(MediaFile, Job.file_id == MediaFile.id)
-                .where(
-                    MediaFile.deleted_at_epoch.is_(None),
-                    Job.owns_output.is_(True),
-                    Job.output_path == str(target),
-                    Job.file_id != job.file_id,
-                )
-            )
-        ).first()
-        if other is not None:
-            raise OutputConflict("output path is already assigned to another source")
-        owned_here = (
-            await session.execute(
-                select(Job.id).where(
-                    Job.file_id == job.file_id,
-                    Job.output_path == str(target),
-                    Job.owns_output.is_(True),
-                )
-            )
-        ).first()
-        if owned_here is not None:
-            return True
-        if await asyncio.to_thread(inspect_output_path, target) == "file":
-            raise OutputConflict("good output path already exists")
-        return False
 
     # ------------------------------------------------------------ due work
 

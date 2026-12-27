@@ -229,14 +229,16 @@ class JobRunner:
         # 3. Download the result in bounded, checksummed chunks.
         if not await self.manager.set_stage(info, "downloading"):
             return
-        pending_path: Path = await self.result_transfer.download(
-            info,
-            result_size,
-            on_progress=lambda progress, _info=info: self.manager.set_progress(
-                _info, progress
-            ),
-            check_source=self._download_check_source,
-        )
+        pending_path: Path = pending_path_for(info.output_path, info.attempt_id)
+        if not await self.manager.already_published(info, result_size):
+            await self.result_transfer.download(
+                info,
+                result_size,
+                on_progress=lambda progress, _info=info: self.manager.set_progress(
+                    _info, progress
+                ),
+                check_source=self._download_check_source,
+            )
         self.manager.mark_downloaded(info.attempt_id)
 
         # 4. Validate the source once more and atomically publish the result.
@@ -258,7 +260,7 @@ class JobRunner:
                     )
                     return
                 redownloads += 1
-                pending_path = await self.result_transfer.download(
+                await self.result_transfer.download(
                     info,
                     result_size,
                     on_progress=lambda progress, _info=info: self.manager.set_progress(

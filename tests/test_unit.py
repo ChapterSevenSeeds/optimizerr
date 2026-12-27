@@ -20,12 +20,7 @@ from optimizerr.config import ServerSettings, WorkerSettings
 from optimizerr.db import AppSettings, Base, DatabaseManager, Library, NotificationTarget, Worker
 from optimizerr.db.database import sync_database_url
 from optimizerr.server.app import DEFAULT_FRONTEND_DIR
-from optimizerr.server.filesystem import (
-    PLACEHOLDER_PREFIX,
-    is_publish_placeholder,
-    publish_no_overwrite,
-)
-from optimizerr.server.job_manager import inspect_publish_intent
+from optimizerr.server.job_manager import published_without_record
 from optimizerr.server.notifications import mask_apprise_url
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.shared.media import (
@@ -97,7 +92,7 @@ async def test_rate_limiter_live_update_wakes_waiting_transfer() -> None:
     assert 0.4 <= elapsed < 2.0, elapsed
 
 
-def test_pending_paths_and_publish_intent_resolution(tmp_path: Path) -> None:
+def test_pending_paths_and_unrecorded_publish_detection(tmp_path: Path) -> None:
     attempt = "0123456789abcdef0123456789abcdef"
     output = tmp_path / "out" / "Movie - 1080p.mp4"
     output.parent.mkdir(parents=True)
@@ -108,83 +103,13 @@ def test_pending_paths_and_publish_intent_resolution(tmp_path: Path) -> None:
     assert pending_attempt_id(tmp_path / "other.pending") is None
 
     target = tmp_path / "target.mp4"
-    # A target with the expected size proves the rename already happened.
+    assert not published_without_record(target, pending, 10)
     target.write_bytes(b"0123456789")
-    assert inspect_publish_intent(target, pending, 10) == "published"
-    # Pending still present: nothing was published; inspection never moves files.
+    assert published_without_record(target, pending, 10)
+    # Another size, or a pending file that is still there, is not our publish.
+    assert not published_without_record(target, pending, 11)
     pending.write_bytes(b"0123456789")
-    assert inspect_publish_intent(target, pending, 10) == "not_published"
-    assert pending.exists()
-    target.unlink()
-    assert inspect_publish_intent(target, pending, 10) == "not_published"
-    # A zero-byte foreign file is NOT proof of ownership.
-    target.write_bytes(b"")
-    assert inspect_publish_intent(target, pending, 10) == "not_published"
-    assert target.read_bytes() == b"" and pending.exists()
-    # A placeholder is not a published result either.
-    target.write_text(f"{PLACEHOLDER_PREFIX}{attempt}", encoding="ascii")
-    assert inspect_publish_intent(target, pending, 10) == "not_published"
-    target.unlink()
-    # Same file (interrupted hard link) counts as published and the pending
-    # name is removed.
-    pending.unlink()
-    target.write_bytes(b"0123456789")
-    os.link(target, pending)
-    assert inspect_publish_intent(target, pending, 10) == "published"
-    assert not pending.exists() and target.exists()
-    # A foreign file of another size is never treated as ours.
-    pending.write_bytes(b"0123456789")
-    target.write_bytes(b"foreign-file")
-    assert inspect_publish_intent(target, pending, 10) == "not_published"
-
-
-def test_publish_placeholder_is_verified_and_cleaned_up(tmp_path: Path) -> None:
-    attempt = "0123456789abcdef0123456789abcdef"
-    other = "fedcba9876543210fedcba9876543210"
-    pending = tmp_path / "pending"
-    pending.write_bytes(b"result-data")
-
-    target = tmp_path / "target.mp4"
-    # Simulate a leftover placeholder from a crashed fallback publication.
-    target.write_text(f"{PLACEHOLDER_PREFIX}{other}", encoding="ascii")
-    assert is_publish_placeholder(target)
-    publish_no_overwrite(pending, target, attempt)
-    assert target.read_bytes() == b"result-data" and not pending.exists()
-
-    # A failed replace removes only our verified placeholder.
-    pending.write_bytes(b"more-data")
-    target.unlink()
-    fake_os = type("FakeOs", (), {})()
-    import errno
-
-    original_name = os.name
-    original_link = os.link
-    original_replace = os.replace
-    calls = {"replace": 0}
-
-    def failing_replace(src, dst):
-        calls["replace"] += 1
-        raise OSError(errno.EIO, "replace failed")
-
-    os.name = "posix"  # type: ignore[misc]
-    os.link = lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EPERM, "no links"))  # type: ignore[assignment]
-    os.replace = failing_replace  # type: ignore[assignment]
-    try:
-        with pytest.raises(OSError):
-            publish_no_overwrite(pending, target, attempt)
-        assert not target.exists(), "our placeholder must be removed after a failed replace"
-        # A foreign empty file is never removed by the fallback path.
-        target.write_bytes(b"")
-        with pytest.raises(FileExistsError):
-            publish_no_overwrite(pending, target, attempt)
-        assert target.exists() and target.stat().st_size == 0
-    finally:
-        os.name = original_name  # type: ignore[misc]
-        os.link = original_link
-        os.replace = original_replace
-        target.unlink(missing_ok=True)
-        pending.unlink(missing_ok=True)
-    assert calls["replace"] == 1
+    assert not published_without_record(target, pending, 10)
 
 
 def test_worker_source_append_recreates_missing_file(tmp_path: Path) -> None:
@@ -1050,10 +975,10 @@ async def test_worker_load_discards_extra_bytes_and_unusable_jobs(tmp_path: Path
     assert manager4.current is None and not directory4.exists()
 
 
-async def test_worker_pool_ignores_stale_and_incompatible_polls(tmp_path: Path) -> None:
+async def test_worker_pool_leaves_incompatible_workers_alone(tmp_path: Path) -> None:
     from optimizerr import PROTOCOL_VERSION
     from optimizerr.server.notifications import NotificationService
-    from optimizerr.server.state import RuntimeState, WorkerRuntime
+    from optimizerr.server.state import AttemptRequeue, RuntimeState, WorkerRuntime
     from optimizerr.server.worker_pool import WorkerPool
     from optimizerr.shared.models import (
         WorkerJobStatus,
@@ -1062,15 +987,10 @@ async def test_worker_pool_ignores_stale_and_incompatible_polls(tmp_path: Path) 
 
     class FakeClient:
         def __init__(self) -> None:
-            self.gate: asyncio.Event | None = None
             self.status: WorkerStatusResponse | None = None
             self.deleted: list[tuple[str, str, str]] = []
 
         async def get_status(self, url: str, api_key: str, *, timeout: float) -> Any:
-            if self.gate is not None:
-                gate = self.gate
-                self.gate = None
-                await gate.wait()
             assert self.status is not None
             return self.status
 
@@ -1090,28 +1010,6 @@ async def test_worker_pool_ignores_stale_and_incompatible_polls(tmp_path: Path) 
             id=1, name="w", url="http://old", api_key="old", enabled=True
         )
         state.workers[1] = runtime
-        runtime.generation = 0
-        runtime.online = False
-        # A status response from the old connection is ignored after a change.
-        gate = asyncio.Event()
-        fake.gate = gate
-        fake.status = WorkerStatusResponse(
-            protocol_version=PROTOCOL_VERSION,
-            version="2",
-            worker_name="w",
-            free_disk_bytes=100,
-            job=None,
-        )
-        poll = asyncio.create_task(pool._poll_worker(1))
-        await asyncio.sleep(0.01)
-        runtime.generation = 1
-        runtime.url = "http://new"
-        runtime.api_key = "new"
-        gate.set()
-        await poll
-        assert runtime.online is False and runtime.status is None
-        assert runtime.last_error is None
-
         # Incompatible workers never have stale jobs deleted.
         fake.status = WorkerStatusResponse(
             protocol_version=PROTOCOL_VERSION + 99,
@@ -1125,8 +1023,10 @@ async def test_worker_pool_ignores_stale_and_incompatible_polls(tmp_path: Path) 
         assert fake.deleted == []
         assert runtime.last_error is not None and "Incompatible" in runtime.last_error
 
-        # A compatible worker's stale job is deleted through the recorded
-        # connection details.
+        with pytest.raises(AttemptRequeue, match="incompatible protocol"):
+            pool.runtime_for(1)
+
+        # A compatible worker's stale job is deleted.
         fake.status = WorkerStatusResponse(
             protocol_version=PROTOCOL_VERSION,
             version="1",
@@ -1135,9 +1035,9 @@ async def test_worker_pool_ignores_stale_and_incompatible_polls(tmp_path: Path) 
             job=WorkerJobStatus(attempt_id="stale", state="transcoding"),
         )
         await pool._poll_worker(1)
-        assert fake.deleted == [("http://new", "new", "stale")]
+        assert fake.deleted == [("http://old", "old", "stale")]
 
-        # sync_from_db bumps generation and resets health on connection changes.
+        # sync_from_db resets health on connection changes.
         async with db.session() as session:
             session.add(Worker(id=2, name="w2", url="http://one", api_key="key1", enabled=True))
             await session.commit()
@@ -1152,7 +1052,7 @@ async def test_worker_pool_ignores_stale_and_incompatible_polls(tmp_path: Path) 
             row.url = "http://two"
             await session.commit()
         await pool.sync_from_db()
-        assert runtime2.generation == 1 and runtime2.url == "http://two"
+        assert runtime2.url == "http://two"
         assert runtime2.online is False and runtime2.status is None and runtime2.last_error is None
     finally:
         await db.close()

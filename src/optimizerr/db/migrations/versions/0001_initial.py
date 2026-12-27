@@ -82,7 +82,6 @@ def upgrade() -> None:
         sa.Column("is_hdr", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("output_path", sa.Text(), nullable=False),
         sa.Column("owns_output", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("publish_size_bytes", sa.Integer(), nullable=True),
         sa.Column("state", sa.String(length=30), nullable=False, server_default="pending"),
         sa.Column("failure_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("error_string", sa.Text(), nullable=True),

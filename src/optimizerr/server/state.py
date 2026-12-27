@@ -31,8 +31,6 @@ class WorkerRuntime:
     last_error: str | None = None
     protocol_ok: bool | None = None
     cooldown_until: float = 0.0
-    updating: bool = False
-    generation: int = 0
 
 
 @dataclass
@@ -94,10 +92,6 @@ class SourceMissingDuringJob(Exception):
 
 class SourceCheckUnavailable(Exception):
     """The source could not be checked right now (e.g. an unavailable library)."""
-
-
-class OutputConflict(Exception):
-    """The target output path cannot be safely written."""
 
 
 class RuntimeState:
