@@ -49,6 +49,21 @@ it("filters queued files and marks one as finished", async () => {
   expect(backend.changes).toEqual([["POST", "/api/files/2/finish", null]]);
 });
 
+it("splits long lists into pages", async () => {
+  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", error: null });
+  const user = await openApp();
+  const queued = within(screen.getByTestId("column-queued"));
+  await user.click(await queued.findByRole("button", { name: "2" }));
+  expect(await queued.findByText("Clue.mkv")).toBeInTheDocument();
+  expect(queued.queryByText("Alien.mkv")).not.toBeInTheDocument();
+
+  // The last page disappears together with its only file.
+  backend.files.queued.pop();
+  act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
+  expect(await queued.findByText("Alien.mkv")).toBeInTheDocument();
+  await waitFor(() => expect(queued.queryByRole("button", { name: "2" })).not.toBeInTheDocument());
+});
+
 it("retries an errored file and shows why a request was refused", async () => {
   backend.responses["POST /api/files/4/retry"] = {
     status: 409,

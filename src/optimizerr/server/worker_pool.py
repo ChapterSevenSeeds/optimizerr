@@ -199,7 +199,11 @@ class WorkerPool:
 
     async def _process(self, file: MediaFile, worker: WorkerConnection) -> None:
         flow = Flow(
-            file, worker, self.settings.output_dir, lambda: self.live.changed("workers")
+            file,
+            worker,
+            self.settings.output_dir,
+            self.notifications,
+            lambda: self.live.changed("workers"),
         )
         # A separate task, so one flow can be stopped without stopping the worker's loop.
         task = asyncio.create_task(self._run_flow(flow))
@@ -218,14 +222,7 @@ class WorkerPool:
         try:
             if not await self._is_unchanged(file):
                 return
-            if not await flow.passes_checks():
-                log.info(f"Nothing to do for {file.source}")
-                await self.media_files.change_status(file.id, "processing", "finished")
-                return
-            log.info(f"Optimizing {file.source} on worker {flow.worker.name}")
-            self.notifications.notify(
-                "Optimization started", f"Optimizing {file.source} on worker {flow.worker.name}."
-            )
+            log.info(f"Starting the flow for {file.source} on worker {flow.worker.name}")
             await flow.run()
         except asyncio.CancelledError:
             if not self._closing:
@@ -233,7 +230,7 @@ class WorkerPool:
                 await self._requeue(file)
             raise
         except WorkerUnavailable as exc:
-            log.warning(f"Stopped optimizing {file.source}: {exc}")
+            log.warning(f"Stopped the flow for {file.source}: {exc}")
             await self._requeue(file)
         except Exception as exc:
             await flow.worker.discard_job()
@@ -241,10 +238,7 @@ class WorkerPool:
         else:
             await flow.worker.discard_job()
             if await self.media_files.change_status(file.id, "processing", "finished"):
-                log.info(f"Finished optimizing {file.source}")
-                self.notifications.notify(
-                    "Optimization finished", f"Finished optimizing {file.source}."
-                )
+                log.info(f"Finished the flow for {file.source}")
 
     async def _is_unchanged(self, file: MediaFile) -> bool:
         """Compare a file with what the last scan saw. If it differs, it has to settle again."""

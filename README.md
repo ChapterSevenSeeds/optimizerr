@@ -55,10 +55,12 @@ The `media_files` table has one row per video, and its `status` is the only reco
 Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/server/flow.py). It starts when a worker is free to take the file, so until then every video is `queued`, 4K or not:
 
 1. Check that it is 4K. If not, it is finished right away.
-2. Upload it to a worker.
-3. Transcode it.
-4. Download the result.
-5. Place it at `<output_dir>/<library>/<folders>/<name> - 1080p.mp4`, replacing any existing file.
+2. Send a notification that it started.
+3. Upload it to a worker.
+4. Transcode it.
+5. Download the result.
+6. Place it at `<output_dir>/<library>/<folders>/<name> - 1080p.mp4`, replacing any existing file.
+7. Send a notification that it finished.
 
 Good to know:
 

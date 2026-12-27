@@ -1,6 +1,8 @@
 import { vi } from "vitest";
 import type { LibraryInfo, MediaFileInfo, NotificationInfo, WorkerInfo } from "../api/client";
 
+const PAGE_SIZE = 2;
+
 /** What the fake server knows. Tests change it to set up a situation. */
 export function createBackend() {
   return {
@@ -77,7 +79,12 @@ export function installBackend(backend: Backend) {
         const files = backend.files[url.searchParams.get("status")!].filter((file) =>
           file.path.toLowerCase().includes(search),
         );
-        return { total: files.length, files };
+        const end = Number(url.searchParams.get("page")) * PAGE_SIZE;
+        return {
+          total: files.length,
+          pages: Math.ceil(files.length / PAGE_SIZE),
+          files: files.slice(end - PAGE_SIZE, end),
+        };
       }
       case "/api/workers":
         return backend.workers;

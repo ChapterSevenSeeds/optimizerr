@@ -14,12 +14,22 @@ import pytest
 from websockets.sync.client import connect
 
 from optimizerr.server import worker_connection, worker_pool
+from optimizerr.server.api import media_files
+from optimizerr.server.notifications import NotificationService
 from tests.harness import API_KEY, Stack, assert_optimized, wait_until
 
 
 def test_optimizes_4k_and_leaves_the_rest_alone(
-    stack: Stack, video_4k: Path, video_4k_hdr: Path, video_1080p: Path
+    stack: Stack,
+    video_4k: Path,
+    video_4k_hdr: Path,
+    video_1080p: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        NotificationService, "notify", lambda self, title, body: sent.append((title, body))
+    )
     (stack.library / "Action").mkdir()
     shutil.copy(video_4k, stack.library / "Action" / "Sdr.mkv")
     shutil.copy(video_4k_hdr, stack.library / "Hdr.mkv")
@@ -36,6 +46,12 @@ def test_optimizes_4k_and_leaves_the_rest_alone(
     assert_optimized(stack.output / "Movies" / "Hdr - 1080p.mp4")
     assert len(list(stack.output.rglob("*.mp4"))) == 2
     assert stack.names("errored") == []
+    for name, titles in {
+        "Sdr.mkv": ["Optimization started", "Optimization finished"],
+        "Hdr.mkv": ["Optimization started", "Optimization finished"],
+        "Small.mp4": [],
+    }.items():
+        assert [title for title, body in sent if name in body] == titles
 
 
 def test_changed_file_is_processed_again_but_deleted_output_is_not(
@@ -77,6 +93,24 @@ def test_queue_can_be_searched_and_files_marked_as_finished(stack: Stack, video_
     stack.wait_for("finished", "Alien.mkv")
     stack.wait_for("finished", "100% Wolf.mkv")
     assert not (stack.output / "Movies" / "Aliens - 1080p.mp4").exists()
+
+
+def test_files_are_split_into_pages(
+    stack: Stack, video_4k: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(media_files, "PAGE_SIZE", 2)
+    for name in ("A.mkv", "B.mkv", "C.mkv"):
+        shutil.copy(video_4k, stack.library / name)
+    stack.add_library()
+
+    def page(number: int) -> dict[str, Any]:
+        return stack.api.get("/files", params={"status": "queued", "page": number}).json()
+
+    wait_until(lambda: page(1)["total"] == 3, "all files to be queued")
+    assert page(1)["pages"] == 2
+    assert [len(page(number)["files"]) for number in (1, 2, 3)] == [2, 1, 0]
+    names = [Path(file["path"]).name for file in page(1)["files"] + page(2)["files"]]
+    assert sorted(names) == ["A.mkv", "B.mkv", "C.mkv"]
 
 
 def test_failure_is_errored_immediately_and_can_be_retried(stack: Stack, video_4k: Path) -> None:

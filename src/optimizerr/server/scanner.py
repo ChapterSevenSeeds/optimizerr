@@ -5,8 +5,9 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 
 from optimizerr.db import DatabaseManager, Library, MediaFile
 from optimizerr.server.live import LiveUpdates
@@ -64,27 +65,31 @@ class Scanner:
         return [lib for lib in libraries if await asyncio.to_thread(lib.is_available)]
 
     async def _save(self, library: Library, found: dict[str, tuple[int, int]]) -> None:
+        new: list[dict[str, Any]] = []
         outdated: set[int] = set()
         async with self.db.session() as session:
             query = select(MediaFile).where(MediaFile.library_id == library.id)
             known = {file.relative_path: file for file in await session.scalars(query)}
             for relative_path, (size_bytes, mtime_ns) in found.items():
                 file = known.pop(relative_path, None)
+                values = {
+                    "size_bytes": size_bytes,
+                    "mtime_ns": mtime_ns,
+                    "status": "queued",
+                    "error": None,
+                    "updated_at": time.time(),
+                }
                 if file is None:
-                    file = MediaFile(library_id=library.id, relative_path=relative_path)
-                    session.add(file)
-                elif (file.size_bytes, file.mtime_ns) == (size_bytes, mtime_ns):
-                    continue
-                else:
+                    new.append({"library_id": library.id, "relative_path": relative_path, **values})
+                elif (file.size_bytes, file.mtime_ns) != (size_bytes, mtime_ns):
                     outdated.add(file.id)
-                file.size_bytes = size_bytes
-                file.mtime_ns = mtime_ns
-                file.status = "queued"
-                file.error = None
-                file.updated_at = time.time()
+                    for name, value in values.items():
+                        setattr(file, name, value)
             for deleted in known.values():
                 outdated.add(deleted.id)
                 await session.delete(deleted)
+            if new:
+                await session.execute(insert(MediaFile), new)
             await session.commit()
         await self.pool.stop_flows(lambda file: file.id in outdated)
         self.live.changed("files")

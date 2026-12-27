@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { Alert, Badge, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, Pagination, Progress, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
 import { api, type MediaFileInfo, type WorkerInfo } from "../api/client";
 import ErrorAlert from "../components/ErrorAlert";
 import WorkerStatus from "../components/WorkerStatus";
@@ -128,32 +128,40 @@ interface FileColumnProps {
 
 function FileColumn({ title, status, action }: FileColumnProps) {
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const files = useQuery({
-    queryKey: ["files", status, search],
-    queryFn: async () => (await api.listFiles({ status, search })).data,
+    queryKey: ["files", status, search, page],
+    queryFn: async () => (await api.listFiles({ status, search, page })).data,
     placeholderData: keepPreviousData,
   });
   const runAction = useMutation({ mutationFn: async (fileId: number) => action?.run(fileId) });
 
-  const shown = files.data?.files ?? [];
-  const total = files.data?.total ?? 0;
+  const { files: shown, total, pages } = files.data ?? { files: [], total: 0, pages: page };
+  // Files that left the list can take its last page with them.
+  if (page > Math.max(1, pages)) {
+    setPage(Math.max(1, pages));
+  }
+
   return (
     <Card withBorder data-testid={`column-${status}`}>
       <Group gap="xs" mb="sm">
         <Title order={3} size="h4">
           {title}
         </Title>
-        <Badge variant="light">{total}</Badge>
+        <Badge variant="light">{total.toLocaleString()}</Badge>
       </Group>
       <TextInput
         aria-label={`Filter ${title.toLowerCase()} files`}
         placeholder="Filter by name or folder"
         value={search}
-        onChange={(event) => setSearch(event.currentTarget.value)}
+        onChange={(event) => {
+          setSearch(event.currentTarget.value);
+          setPage(1);
+        }}
         mb="sm"
       />
       <ErrorAlert error={files.error ?? runAction.error} />
-      <Stack gap="xs" className="file-list">
+      <Stack key={page} gap="xs" className="file-list">
         {shown.map((file) => (
           <FileRow key={file.id} file={file}>
             {action && (
@@ -169,10 +177,15 @@ function FileColumn({ title, status, action }: FileColumnProps) {
           </FileRow>
         ))}
       </Stack>
-      {total > shown.length && (
-        <Text size="xs" c="dimmed" mt="xs">
-          Showing {shown.length} of {total}. Use the filter to find the rest.
-        </Text>
+      {pages > 1 && (
+        <Pagination
+          size="sm"
+          mt="sm"
+          total={pages}
+          value={page}
+          onChange={setPage}
+          getControlProps={(control) => ({ "aria-label": `${control} page` })}
+        />
       )}
     </Card>
   );

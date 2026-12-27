@@ -1,8 +1,7 @@
 """The one hard-coded flow: turn 4K media into 1080p files in the output directory.
 
 A flow starts when a worker is free to take a file, and keeps that worker until the
-end. CHECKS run first, on the server, and decide whether the file needs to be processed
-at all. STEPS then run in order, together with the worker.
+end. `optimize_4k` is the flow itself, and every function below it is one step.
 
 A step only knows the Flow it is given, so steps can be reordered, replaced or
 given parameters without touching the scanner or the worker pool.
@@ -14,28 +13,34 @@ flow continues after a server restart, by simply running again on the same worke
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 from optimizerr.db import MediaFile
 from optimizerr.media import probe
+from optimizerr.server.notifications import NotificationService
 from optimizerr.server.worker_connection import WorkerConnection
+
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 class Flow:
-    """One file on its way through STEPS."""
+    """One file on its way through the flow."""
 
     def __init__(
         self,
         file: MediaFile,
         worker: WorkerConnection,
         output_dir: Path,
+        notifications: NotificationService,
         on_change: Callable[[], None],
     ) -> None:
         self.file = file
         self.worker = worker
         self.output_dir = output_dir
+        self.notifications = notifications
         # On the same disk as the output, so placing the result is a simple rename.
         self.result = output_dir / ".optimizerr" / f"{file.id}.mp4"
         self._on_change = on_change
@@ -64,53 +69,61 @@ class Flow:
         elapsed = time.monotonic() - started
         return elapsed * (1 - self.progress) / (self.progress - first_progress)
 
-    async def passes_checks(self) -> bool:
-        self.start_step("Checking")
-        for check in CHECKS:
-            if not await asyncio.to_thread(check, self.file.source):
-                return False
-        return True
-
     async def run(self) -> None:
-        self.result.parent.mkdir(exist_ok=True)
         try:
-            for name, step in STEPS:
-                self.start_step(name)
-                await step(self)
+            await optimize_4k(self)
         finally:
             self.result.unlink(missing_ok=True)
 
 
-def is_4k(source: Path) -> bool:
-    media = probe(source)
+async def optimize_4k(flow: Flow) -> None:
+    if await is_4k(flow):
+        await notify_started(flow)
+        await transfer_to_worker(flow)
+        await transcode(flow)
+        await transfer_from_worker(flow)
+        await place_in_output(flow)
+        await notify_finished(flow)
+    # Anything else has nothing left to do, so its flow is finished.
+
+
+async def is_4k(flow: Flow) -> bool:
+    flow.start_step("Checking resolution")
+    media = await asyncio.to_thread(probe, flow.file.source)
+    log.info(f"{flow.file.source} is {media.width}x{media.height}")
     return media.width >= 3840 or media.height >= 2160
 
 
+async def notify_started(flow: Flow) -> None:
+    flow.notifications.notify(
+        "Optimization started", f"Optimizing {flow.file.source} on worker {flow.worker.name}."
+    )
+
+
 async def transfer_to_worker(flow: Flow) -> None:
+    flow.start_step("Uploading to worker")
     await flow.worker.start_job(flow.file.version)
     await flow.worker.upload(flow.file.source, flow.report)
 
 
 async def transcode(flow: Flow) -> None:
+    flow.start_step("Transcoding")
     await flow.worker.transcode(flow.report)
 
 
 async def transfer_from_worker(flow: Flow) -> None:
+    flow.start_step("Downloading result")
+    flow.result.parent.mkdir(exist_ok=True)
     await flow.worker.download(flow.result, flow.report)
 
 
 async def place_in_output(flow: Flow) -> None:
+    flow.start_step("Placing in output")
     relative = Path(flow.file.relative_path)
     directory = flow.output_dir / flow.file.library.name / relative.parent
     directory.mkdir(parents=True, exist_ok=True)
     flow.result.replace(directory / f"{relative.stem} - 1080p.mp4")
 
 
-CHECKS = (is_4k,)
-
-STEPS = (
-    ("Uploading to worker", transfer_to_worker),
-    ("Transcoding", transcode),
-    ("Downloading result", transfer_from_worker),
-    ("Placing in output", place_in_output),
-)
+async def notify_finished(flow: Flow) -> None:
+    flow.notifications.notify("Optimization finished", f"Finished optimizing {flow.file.source}.")

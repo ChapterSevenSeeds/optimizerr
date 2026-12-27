@@ -56,6 +56,8 @@ export interface MediaFileInfo {
 export interface MediaFileList {
   /** Total */
   total: number;
+  /** Pages */
+  pages: number;
   /** Files */
   files: MediaFileInfo[];
 }
@@ -563,7 +565,7 @@ export class OptimizerrApi<
       }),
 
     /**
-     * @description The first files with a status: the queue in order, anything else newest first.
+     * @description A page of the files with a status: the queue in order, anything else newest first.
      *
      * @name ListFiles
      * @summary List Files
@@ -578,6 +580,12 @@ export class OptimizerrApi<
          * @default ""
          */
         search?: string;
+        /**
+         * Page
+         * @min 1
+         * @default 1
+         */
+        page?: number;
       },
       params: RequestParams = {},
     ) =>
