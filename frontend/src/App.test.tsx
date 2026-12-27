@@ -1,326 +1,229 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MantineProvider } from "@mantine/core";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { createQueryClient } from "./api/client";
 import App from "./App";
-import { createMockState, installMockBackend, type MockState } from "./test/mockBackend";
+import { createBackend, installBackend, type Backend } from "./test/mockBackend";
 
-function renderApp(state: MockState) {
-  installMockBackend(state);
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(
+let backend: Backend;
+beforeEach(() => {
+  backend = createBackend();
+  installBackend(backend);
+});
+
+async function openApp(tab = "Dashboard") {
+  const user = userEvent.setup();
+  render(
     <MantineProvider>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={createQueryClient()}>
         <App />
       </QueryClientProvider>
     </MantineProvider>,
   );
+  await user.click(screen.getByRole("tab", { name: tab }));
+  return user;
 }
 
-describe("Optimizerr frontend", () => {
-  let state: MockState;
-  beforeEach(() => {
-    state = createMockState();
-  });
-
-  it("shows stats, workers, transfer limit and retries a failed job", async () => {
-    const user = userEvent.setup();
-    renderApp(state);
-
-    await screen.findByText("Transcode Me.mkv");
-    expect(screen.getAllByText("Worker: Basement PC").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("transfer-limit-badge")).toHaveTextContent("Transfer limit: 20,000 KiB/s");
-    expect(screen.getByText("Broken Movie.mkv")).toBeInTheDocument();
-    expect(screen.getByText("ffmpeg failed: exit status 1")).toBeInTheDocument();
-    expect(screen.getByText(/Free disk: 1\.0 GiB/)).toBeInTheDocument();
-
-    const retryButton = screen.getByRole("button", { name: "Retry" });
-    await user.click(retryButton);
-    await waitFor(() => {
-      expect(state.jobs.find((job) => job.id === 4)?.state).toBe("queued");
-    });
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    });
-    expect(state.calls.some((call) => call.method === "POST" && call.path === "/api/jobs/4/retry")).toBe(true);
-  });
-
-  it("groups pending jobs under queued and blocked jobs under errored without a retry button", async () => {
-    const base = {
-      source_path: "/media/Action/Example.mkv",
-      output_path: "/out/Movies/Action/Example - 1080p.mp4",
-      progress: null,
-      worker_id: null,
-      worker_name: null,
-      error_string: null,
-      next_retry_at: null,
-    };
-    state.jobs.push(
-      { ...base, id: 5, display_name: "Pending Movie.mkv", state: "pending", processing_tries: 0 },
-      {
-        ...base,
-        id: 6,
-        display_name: "Blocked Movie.mkv",
-        state: "blocked",
-        processing_tries: 0,
-        error_string: "good output path already exists",
-      },
-    );
-    renderApp(state);
-    const queued = await screen.findByTestId("job-column-queued");
-    expect(within(queued).getByText("Pending Movie.mkv")).toBeInTheDocument();
-    expect(within(queued).getByText("Queued Movie.mkv")).toBeInTheDocument();
-    const errored = screen.getByTestId("job-column-errored");
-    expect(within(errored).getByText("Blocked Movie.mkv")).toBeInTheDocument();
-    expect(within(errored).getByText("good output path already exists")).toBeInTheDocument();
-    // Blocked jobs cannot be retried; only the failed job offers Retry.
-    expect(within(errored).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-    expect(within(errored).getByText("Blocked")).toBeInTheDocument();
-  });
-
-  it("adds, tests, edits, disables and deletes workers", async () => {
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Workers" }));
-    await screen.findByText("Basement PC");
-
-    await user.type(screen.getByLabelText(/^Name/), "Media Server");
-    await user.type(screen.getByLabelText(/^URL/), "http://192.168.1.60:8081");
-    await user.type(screen.getByLabelText(/^API key/), "super-secret-token");
-    await user.click(screen.getByRole("button", { name: "Add worker" }));
-
-    await waitFor(() => expect(state.workers).toHaveLength(2));
-    const created = state.workers[1];
-    expect(created.name).toBe("Media Server");
-    expect(created.api_key_set).toBe(true);
-    const createCall = state.calls.find((call) => call.method === "POST" && call.path === "/api/workers");
-    expect(createCall?.body).toEqual({
-      name: "Media Server",
-      url: "http://192.168.1.60:8081",
-      api_key: "super-secret-token",
-      enabled: true,
-    });
-
-    const card = await screen.findByTestId(`worker-${created.id}`);
-    await within(card).getByRole("button", { name: "Test" }).click();
-    expect(await screen.findByText(/Mock worker responded/)).toBeInTheDocument();
-
-    await within(card).getByRole("button", { name: "Edit" }).click();
-    const nameInput = screen.getByLabelText(/^Name/);
-    expect(nameInput).toHaveValue("Media Server");
-    await user.clear(nameInput);
-    await user.type(nameInput, "Renamed Server");
-    await user.click(screen.getByRole("button", { name: "Save worker" }));
-    await waitFor(() => expect(state.workers[1].name).toBe("Renamed Server"));
-    const updateCall = state.calls.find(
-      (call) => call.method === "PATCH" && call.path === `/api/workers/${created.id}`,
-    );
-    expect(updateCall?.body).toEqual({
-      name: "Renamed Server",
-      url: "http://192.168.1.60:8081",
-      enabled: true,
-    });
-    expect(JSON.stringify(updateCall?.body)).not.toContain("super-secret-token");
-
-    const renamedCard = await screen.findByTestId(`worker-${created.id}`);
-    await within(renamedCard).getByRole("button", { name: "Disable" }).click();
-    await waitFor(() => expect(state.workers[1].enabled).toBe(false));
-    await waitFor(() => expect(within(screen.getByTestId(`worker-${created.id}`)).getByRole("button", { name: "Enable" })).toBeInTheDocument());
-
-    await within(screen.getByTestId(`worker-${created.id}`)).getByRole("button", { name: "Delete" }).click();
-    await waitFor(() => expect(state.workers).toHaveLength(1));
-    expect(screen.queryByTestId(`worker-${created.id}`)).not.toBeInTheDocument();
-  });
-
-  it("shows validation errors from worker creation", async () => {
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Workers" }));
-    await screen.findByText("Basement PC");
-    await user.type(screen.getByLabelText(/^Name/), "Bad");
-    await user.type(screen.getByLabelText(/^URL/), "ftp://bad");
-    await user.type(screen.getByLabelText(/^API key/), "some-token");
-    await user.click(screen.getByRole("button", { name: "Add worker" }));
-    expect(await screen.findByText("Worker URL must start with http:// or https://")).toBeInTheDocument();
-    expect(state.workers).toHaveLength(1);
-  });
-
-  it("saves the global transfer limit", async () => {
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    const limitInput = await screen.findByLabelText("Transfer limit (KiB/s)");
-    await waitFor(() => expect(limitInput).toHaveValue("20000"));
-    await user.clear(limitInput);
-    await user.type(limitInput, "512");
-    await user.click(screen.getByRole("button", { name: "Save limit" }));
-    await waitFor(() => expect(state.transfer_limit_kbps).toBe(512));
-    expect(await screen.findByText("Saved: 512 KiB/s")).toBeInTheDocument();
-    const putCall = state.calls.find((call) => call.method === "PUT" && call.path === "/api/settings");
-    expect(putCall?.body).toEqual({ transfer_limit_kbps: 512 });
-
-    await user.click(screen.getByRole("tab", { name: "Dashboard" }));
-    expect(await screen.findByTestId("transfer-limit-badge")).toHaveTextContent("Transfer limit: 512 KiB/s");
-  });
-
-  it("manages notification targets including masked URLs and test actions", async () => {
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    await screen.findByText("Existing alerts");
-
-    await user.type(screen.getByLabelText(/^Notification name/), "New Hook");
-    await user.type(screen.getByLabelText(/^Apprise URL/), "json://alerts.example/hook");
-    await user.click(screen.getByRole("button", { name: "Add notification" }));
-    await waitFor(() => expect(state.notifications).toHaveLength(2));
-    expect(state.notifications[1].url_masked).toBe("json://\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022");
-    const createCall = state.calls.find(
-      (call) => call.method === "POST" && call.path === "/api/notifications",
-    );
-    expect(createCall?.body).toEqual({
-      name: "New Hook",
-      url: "json://alerts.example/hook",
-      enabled: true,
-    });
-
-    const newCard = await screen.findByTestId(`notification-${state.notifications[1].id}`);
-    expect(within(newCard).queryByText(/alerts\.example/)).not.toBeInTheDocument();
-    await within(newCard).getByRole("button", { name: "Test" }).click();
-    expect(await screen.findByText(/Mock notification sent/)).toBeInTheDocument();
-
-    await within(newCard).getByRole("button", { name: "Edit" }).click();
-    const nameInput = screen.getByLabelText(/^Notification name/);
-    await user.clear(nameInput);
-    await user.type(nameInput, "Renamed Hook");
-    await user.click(screen.getByRole("button", { name: "Save notification" }));
-    await waitFor(() => expect(state.notifications[1].name).toBe("Renamed Hook"));
-    const patchCall = state.calls.find(
-      (call) =>
-        call.method === "PATCH" && call.path === `/api/notifications/${state.notifications[1].id}`,
-    );
-    expect(patchCall?.body).toEqual({ name: "Renamed Hook", enabled: true });
-
-    const renamedCard = await screen.findByTestId(`notification-${state.notifications[1].id}`);
-    await within(renamedCard).getByRole("button", { name: "Disable" }).click();
-    await waitFor(() => expect(state.notifications[1].enabled).toBe(false));
-    const disabledCard = await screen.findByTestId(`notification-${state.notifications[1].id}`);
-    await within(disabledCard).getByRole("button", { name: "Delete" }).click();
-    await waitFor(() => expect(state.notifications).toHaveLength(1));
-    expect(screen.queryByTestId(`notification-${state.notifications[0].id === 1 ? "100" : "1"}`)).not.toBeInTheDocument();
-  });
-
-  it("shows an error when a notification URL is rejected", async () => {
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    await screen.findByText("Existing alerts");
-    await user.type(screen.getByLabelText(/^Notification name/), "Bad Hook");
-    await user.type(screen.getByLabelText(/^Apprise URL/), "not-a-url");
-    await user.click(screen.getByRole("button", { name: "Add notification" }));
-    expect(await screen.findByText("Invalid Apprise notification URL")).toBeInTheDocument();
-  });
-
-  it("shows waiting reasons for queued jobs", async () => {
-    state.jobs[1].error_string = "No available worker has enough free disk space";
-    renderApp(state);
-    const queued = await screen.findByTestId("job-column-queued");
-    expect(
-      await within(queued).findByText("No available worker has enough free disk space"),
-    ).toBeInTheDocument();
-  });
-
-  it("shows failed notification and worker tests as errors, not successes", async () => {
-    state.notification_test_result = { ok: false, message: "Delivery failed: rejected" };
-    state.worker_test_result = { ok: false, message: "Worker rejected the API key" };
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    const notificationCard = await screen.findByTestId("notification-1");
-    await within(notificationCard).getByRole("button", { name: "Test" }).click();
-    expect(await screen.findByText(/Delivery failed: rejected/)).toBeInTheDocument();
-    expect(await screen.findByText("Notification action failed")).toBeInTheDocument();
-    expect(screen.queryByText(/Mock notification sent/)).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: "Workers" }));
-    const workerCard = await screen.findByTestId("worker-1");
-    await within(workerCard).getByRole("button", { name: "Test" }).click();
-    expect(await screen.findByText(/Worker rejected the API key/)).toBeInTheDocument();
-    expect(await screen.findByText("Worker action failed")).toBeInTheDocument();
-    expect(screen.queryByText(/Mock worker responded/)).not.toBeInTheDocument();
-  });
-
-  it("manages libraries and the output directory in settings", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    const user = userEvent.setup();
-    renderApp(state);
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    const libraryCard = await screen.findByTestId("library-1");
-    expect(within(libraryCard).getByText("/media/Movies")).toBeInTheDocument();
-    expect(within(libraryCard).getByText("Available")).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText(/^Library path/), "/media/TV");
-    await user.type(screen.getByLabelText(/^Library name/), "TV");
-    await user.click(screen.getByRole("button", { name: "Add library" }));
-    await waitFor(() => expect(state.libraries).toHaveLength(2));
-    expect(state.libraries[1]).toMatchObject({ name: "TV", path: "/media/TV", available: true });
-    expect(await screen.findByText("Added library TV.")).toBeInTheDocument();
-
-    await user.type(screen.getByLabelText(/^Library path/), "/media/Dup");
-    await user.type(screen.getByLabelText(/^Library name/), "TV");
-    await user.click(screen.getByRole("button", { name: "Add library" }));
-    expect(await screen.findByText("A library named 'TV' already exists")).toBeInTheDocument();
-    expect(state.libraries).toHaveLength(2);
-
-    const tvCard = await screen.findByTestId(`library-${state.libraries[1].id}`);
-    await within(tvCard).getByRole("button", { name: "Remove" }).click();
-    await waitFor(() => expect(state.libraries).toHaveLength(1));
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("TV"));
-
-    const outputInput = screen.getByLabelText(/^Output directory path/);
-    await waitFor(() => expect(outputInput).toHaveValue("/out"));
-    await user.clear(outputInput);
-    await user.type(outputInput, "/new-out");
-    await user.click(screen.getByRole("button", { name: "Save output directory" }));
-    await waitFor(() => expect(state.output_directory.path).toBe("/new-out"));
-    expect(confirmSpy).toHaveBeenCalledWith(
-      "Move your existing optimized files first, or they will be transcoded again.",
-    );
-    expect(await screen.findByText("Saved output directory: /new-out")).toBeInTheDocument();
-    expect(confirmSpy).toHaveBeenCalledTimes(2);
-    confirmSpy.mockRestore();
-  });
-
-  it("shows queued and errored totals and truncated list labels", async () => {
-    state.total_queued_jobs = 250;
-    state.total_errored_jobs = 180;
-    renderApp(state);
-    const queued = await screen.findByTestId("job-column-queued");
-    expect(within(queued).getByText("250")).toBeInTheDocument();
-    expect(within(queued).getByText("Showing the next 1 of 250.")).toBeInTheDocument();
-    const errored = screen.getByTestId("job-column-errored");
-    expect(within(errored).getByText("180")).toBeInTheDocument();
-    expect(within(errored).getByText("Showing 1 of 180.")).toBeInTheDocument();
-  });
-
-  it("shows a setup banner when storage is missing or unavailable", async () => {
-    state.libraries = [];
-    state.output_directory = { path: null, configured: false, available: false };
-    const first = renderApp(state);
-    const banner = await screen.findByTestId("setup-banner");
-    expect(banner).toHaveTextContent("No libraries are configured");
-    expect(banner).toHaveTextContent("No output directory is configured");
-    first.unmount();
-
-    const secondState = createMockState();
-    secondState.libraries = [{ id: 1, name: "Movies", path: "/media/Movies", available: false }];
-    secondState.output_directory = { path: "/out", configured: true, available: false };
-    renderApp(secondState);
-    const secondBanner = await screen.findByTestId("setup-banner");
-    expect(secondBanner).toHaveTextContent("Unavailable libraries: Movies");
-    expect(secondBanner).toHaveTextContent("Output directory is unavailable");
-  });
+it("shows workers with their current file, and files by status", async () => {
+  await openApp();
+  const worker = await screen.findByTestId("worker-1");
+  expect(worker).toHaveTextContent("Eraserhead.mkv");
+  expect(worker).toHaveTextContent("Transcoding · 25% · 1h 30m left");
+  expect(worker).toHaveTextContent("Encoder: h264_nvenc · Free disk: 100.0 GiB");
+  expect(await screen.findByText("Alien.mkv")).toBeInTheDocument();
+  expect(screen.getByTestId("column-finished")).toHaveTextContent("Casablanca.mkv");
+  expect(screen.getByTestId("column-errored")).toHaveTextContent("ffmpeg failed: broken");
+  expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
 });
 
+it("filters queued files and marks one as finished", async () => {
+  const user = await openApp();
+  const queued = within(screen.getByTestId("column-queued"));
+  await queued.findByText("Alien.mkv");
+  await user.type(queued.getByLabelText("Filter queued files"), "braz");
+  await waitFor(() => expect(queued.queryByText("Alien.mkv")).not.toBeInTheDocument());
+
+  await user.click(queued.getByRole("button", { name: "Mark as finished" }));
+  expect(backend.changes).toEqual([["POST", "/api/files/2/finish", null]]);
+});
+
+it("splits long lists into pages", async () => {
+  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", error: null });
+  const user = await openApp();
+  const queued = within(screen.getByTestId("column-queued"));
+  await user.click(await queued.findByRole("button", { name: "2" }));
+  expect(await queued.findByText("Clue.mkv")).toBeInTheDocument();
+  expect(queued.queryByText("Alien.mkv")).not.toBeInTheDocument();
+
+  // The last page disappears together with its only file.
+  backend.files.queued.pop();
+  act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
+  expect(await queued.findByText("Alien.mkv")).toBeInTheDocument();
+  await waitFor(() => expect(queued.queryByRole("button", { name: "2" })).not.toBeInTheDocument());
+});
+
+it("retries an errored file and shows why a request was refused", async () => {
+  backend.responses["POST /api/files/4/retry"] = {
+    status: 409,
+    body: { detail: "The file is no longer errored" },
+  };
+  const user = await openApp();
+  await user.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("The file is no longer errored")).toBeInTheDocument();
+});
+
+it("shows whether a worker is connected", async () => {
+  const [worker] = backend.workers;
+  backend.workers = [
+    { ...worker, id: 1, online: false },
+    { ...worker, id: 2, online: false, error: "Connection refused" },
+    { ...worker, id: 3, online: false, enabled: false },
+  ];
+  await openApp();
+  expect(await screen.findByTestId("worker-1")).toHaveTextContent("Connecting");
+  expect(screen.getByTestId("worker-2")).toHaveTextContent("Offline");
+  expect(screen.getByTestId("worker-3")).toHaveTextContent("Disabled");
+});
+
+it("explains what is missing in the setup", async () => {
+  backend.workers = [];
+  backend.libraries[0].available = false;
+  backend.settings.output_dir_available = false;
+  await openApp();
+  expect(await screen.findByText(/No workers yet/)).toBeInTheDocument();
+  expect(await screen.findByText(/Library Movies is missing or empty/)).toBeInTheDocument();
+  expect(await screen.findByText(/output directory is missing: \/output/)).toBeInTheDocument();
+});
+
+it("starts the workers when that does not happen automatically", async () => {
+  backend.settings.workers_started = false;
+  const user = await openApp();
+  await user.click(await screen.findByRole("button", { name: "Start workers" }));
+  expect(backend.changes).toEqual([["POST", "/api/workers/start", null]]);
+});
+
+it("shows what the server sends, and loads everything again when it is back", async () => {
+  await openApp();
+  await screen.findByText("Eraserhead.mkv");
+
+  const [worker] = backend.workers;
+  const job = { ...worker.job, path: "/media/Movies/Fargo.mkv" };
+  act(() => backend.socket!.receive({ action: "workers", payload: [{ ...worker, job }] }));
+  expect(await screen.findByText("Fargo.mkv")).toBeInTheDocument();
+
+  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", error: null }];
+  act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
+  expect(await screen.findByText("Heat.mkv")).toBeInTheDocument();
+
+  const lost = backend.socket!;
+  act(() => lost.onclose({ code: 1006 }));
+  expect(await screen.findByText(/Lost the connection to the server/)).toBeInTheDocument();
+  backend.workers[0].job!.path = "/media/Movies/Gattaca.mkv";
+  await waitFor(() => expect(backend.socket).not.toBe(lost), { timeout: 3000 });
+  act(() => backend.socket!.onopen());
+  expect(await screen.findByText("Gattaca.mkv")).toBeInTheDocument();
+  expect(screen.queryByText(/Lost the connection to the server/)).not.toBeInTheDocument();
+});
+
+it("adds, edits, disables and deletes workers", async () => {
+  const user = await openApp("Workers");
+  await user.type(screen.getByLabelText("Name"), "Laptop");
+  await user.type(screen.getByLabelText("URL"), "http://laptop:8081");
+  await user.type(screen.getByLabelText("API key"), "secret-key");
+  await user.click(screen.getByRole("button", { name: "Save worker" }));
+  await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue(""));
+
+  const worker = within(await screen.findByTestId("worker-1"));
+  await user.click(worker.getByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Name"), " 2");
+  await user.click(screen.getByRole("button", { name: "Save worker" }));
+  await screen.findByText("Add worker");
+  await user.click(worker.getByRole("button", { name: "Disable" }));
+  await user.click(worker.getByRole("button", { name: "Delete" }));
+
+  const url = "http://192.168.1.50:8081";
+  await waitFor(() =>
+    expect(backend.changes).toEqual([
+      [
+        "POST",
+        "/api/workers",
+        { name: "Laptop", url: "http://laptop:8081", api_key: "secret-key", enabled: true },
+      ],
+      ["PUT", "/api/workers/1", { name: "Basement PC 2", url, api_key: null, enabled: true }],
+      ["PUT", "/api/workers/1", { name: "Basement PC", url, enabled: false }],
+      ["DELETE", "/api/workers/1", null],
+    ]),
+  );
+});
+
+it("shows validation errors", async () => {
+  backend.responses["POST /api/workers"] = {
+    status: 422,
+    body: { detail: [{ loc: ["body", "url"], msg: "String should match pattern" }] },
+  };
+  const user = await openApp("Workers");
+  await user.click(screen.getByRole("button", { name: "Save worker" }));
+  expect(await screen.findByText("url: String should match pattern")).toBeInTheDocument();
+});
+
+it("adds and removes libraries", async () => {
+  vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const user = await openApp("Settings");
+  await user.type(screen.getByLabelText("Library name"), "TV");
+  await user.type(screen.getByLabelText("Library path"), "/media/TV");
+  await user.click(screen.getByRole("button", { name: "Add library" }));
+
+  const library = within(await screen.findByTestId("library-1"));
+  expect(library.getByText("1,234 videos in 56 folders, 7.5 TiB")).toBeInTheDocument();
+  await user.click(library.getByRole("button", { name: "Remove" }));
+  await user.click(library.getByRole("button", { name: "Remove" }));
+  await waitFor(() =>
+    expect(backend.changes).toEqual([
+      ["POST", "/api/libraries", { name: "TV", path: "/media/TV" }],
+      ["DELETE", "/api/libraries/1", null],
+    ]),
+  );
+});
+
+it("changes the settings", async () => {
+  const user = await openApp("Settings");
+  const input = await screen.findByLabelText("Transfer limit (KiB/s)");
+  expect(input).toHaveValue("20000");
+  await user.clear(input);
+  await user.type(input, "512");
+  await user.click(screen.getByRole("switch", { name: /Start workers automatically/ }));
+  await user.click(screen.getByRole("button", { name: "Save settings" }));
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  const settings = {
+    transfer_limit_kbps: 512,
+    scan_interval_seconds: 300,
+    settle_seconds: 10,
+    start_workers_automatically: false,
+  };
+  expect(backend.changes).toEqual([["PUT", "/api/settings", settings]]);
+});
+
+it("adds and tests notifications", async () => {
+  backend.responses["POST /api/notifications/1/test"] = {
+    status: 200,
+    body: { ok: false, message: "Rejected" },
+  };
+  const user = await openApp("Settings");
+  await user.type(screen.getByLabelText("Notification name"), "Hook");
+  await user.type(screen.getByLabelText("Apprise URL"), "json://host");
+  await user.click(screen.getByRole("button", { name: "Add notification" }));
+
+  const target = within(await screen.findByTestId("notification-1"));
+  await user.click(target.getByRole("button", { name: "Test" }));
+  expect(await screen.findByText("Rejected")).toBeInTheDocument();
+  await user.click(target.getByRole("button", { name: "Disable" }));
+  await waitFor(() =>
+    expect(backend.changes).toEqual([
+      ["POST", "/api/notifications", { name: "Hook", url: "json://host" }],
+      ["POST", "/api/notifications/1/test", null],
+      ["PUT", "/api/notifications/1", { name: "Discord", enabled: false }],
+    ]),
+  );
+});

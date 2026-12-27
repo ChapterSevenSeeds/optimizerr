@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,62 +11,64 @@ from fastapi.staticfiles import StaticFiles
 from optimizerr import __version__
 from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager
-from optimizerr.db.models import AppSettings
-from optimizerr.server.api import (
-    jobs_router,
-    notifications_router,
-    settings_router,
-    storage_router,
-    workers_router,
-)
+from optimizerr.live import register_live_channel
+from optimizerr.server.api import libraries, media_files, notifications, settings, workers
+from optimizerr.server.api.live import LiveConsumer, send_updates
+from optimizerr.server.live import LiveUpdates
+from optimizerr.server.media_files import MediaFiles
 from optimizerr.server.notifications import NotificationService
-from optimizerr.server.orchestrator import Orchestrator
 from optimizerr.server.rate_limiter import TransferRateLimiter
-from optimizerr.shared.models import MessageResponse
+from optimizerr.server.scanner import Scanner
+from optimizerr.server.services import Services
+from optimizerr.server.worker_pool import WorkerPool
 
-DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
 
-def create_server_app(
-    settings: ServerSettings | None = None,
-    frontend_dir: Path | None = DEFAULT_FRONTEND_DIR,
-) -> FastAPI:
+def create_server_app(server_settings: ServerSettings | None) -> FastAPI:
+    """Create the server. Without settings it can only describe its API."""
+    register_live_channel("server")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if settings is None:
-            raise RuntimeError("Server settings are required to run server mode")
-        db = await DatabaseManager.open(settings.data_dir / "optimizerr.db")
-        async with db.session() as session:
-            row = await session.get(AppSettings, 1)
-            initial_limit = row.transfer_limit_kbps if row is not None else 20000
-        limiter = TransferRateLimiter(initial_limit)
-        notifications = NotificationService(db)
-        orchestrator = Orchestrator(settings, db, limiter, notifications)
-        app.state.db = db
-        app.state.limiter = limiter
-        app.state.notifications = notifications
-        app.state.orchestrator = orchestrator
-        await orchestrator.start()
-        try:
-            yield
-        finally:
-            await orchestrator.stop()
-            await notifications.wait_idle()
-            await db.close()
+        assert server_settings is not None
+        db = await DatabaseManager.open(server_settings.data_dir / "optimizerr.db")
+        app_settings = await db.app_settings()
+        limiter = TransferRateLimiter(app_settings.transfer_limit_kbps)
+        live = LiveUpdates()
+        notifier = NotificationService(db)
+        media_files = MediaFiles(db, live, notifier)
+        started = app_settings.start_workers_automatically
+        pool = WorkerPool(server_settings, db, limiter, live, notifier, media_files, started)
+        scanner = Scanner(db, live, pool)
+        services = Services(
+            server_settings, db, limiter, live, notifier, media_files, pool, scanner
+        )
+        app.state.services = services
 
-    app = FastAPI(title="Optimizerr Server API", version=__version__, lifespan=lifespan)
+        await pool.open()
+        background = [
+            asyncio.create_task(send_updates(services)),
+            asyncio.create_task(scanner.run()),
+            asyncio.create_task(pool.requeue_interrupted()),
+        ]
+        yield
+        for task in background:
+            task.cancel()
+        await asyncio.wait(background)
+        await pool.close()
+        await notifier.wait_idle()
+        await db.close()
 
-    @app.get("/api/health", operation_id="serverHealth", response_model=MessageResponse)
-    def health() -> MessageResponse:
-        return MessageResponse(message="ok")
-
-    app.include_router(settings_router)
-    app.include_router(storage_router)
-    app.include_router(workers_router)
-    app.include_router(notifications_router)
-    app.include_router(jobs_router)
-
-    if frontend_dir is not None and frontend_dir.is_dir():
-        app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
-
+    app = FastAPI(
+        title="Optimizerr API",
+        version=__version__,
+        lifespan=lifespan,
+        generate_unique_id_function=lambda route: route.name,
+    )
+    for module in (libraries, media_files, notifications, settings, workers):
+        app.include_router(module.router, prefix="/api")
+    app.router.add_websocket_route("/api/live", LiveConsumer.as_asgi())
+    if FRONTEND_DIR.is_dir():
+        app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True))
     return app

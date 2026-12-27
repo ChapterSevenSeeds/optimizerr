@@ -1,60 +1,52 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import asyncio
 
-from optimizerr.db import DatabaseManager
-from optimizerr.db.models import AppSettings
-from optimizerr.server.dependencies import get_db, get_orchestrator
-from optimizerr.server.orchestrator import Orchestrator
-from optimizerr.shared.models import SettingsContract, StatsResponseContract
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
 
-router = APIRouter(prefix="/api")
+from optimizerr.db import AppSettings
+from optimizerr.server.services import ServicesDep
 
-
-@router.get(
-    "/stats",
-    operation_id="getStats",
-    summary="Get the current queue, jobs, workers and transfer settings",
-    response_model=StatsResponseContract,
-)
-async def get_stats(
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> StatsResponseContract:
-    return await orchestrator.build_stats()
+router = APIRouter()
 
 
-@router.get(
-    "/settings",
-    operation_id="getSettings",
-    response_model=SettingsContract,
-)
-async def get_settings(db: DatabaseManager = Depends(get_db)) -> SettingsContract:
-    async with db.session() as session:
-        row = await session.get(AppSettings, 1)
-        return SettingsContract(
-            transfer_limit_kbps=row.transfer_limit_kbps if row else 20000
-        )
+class SettingsInput(BaseModel):
+    transfer_limit_kbps: int = Field(ge=0)
+    scan_interval_seconds: float = Field(gt=0)
+    settle_seconds: float = Field(ge=0)
+    start_workers_automatically: bool
 
 
-@router.put(
-    "/settings",
-    operation_id="updateSettings",
-    response_model=SettingsContract,
-)
-async def update_settings(
-    payload: SettingsContract,
-    db: DatabaseManager = Depends(get_db),
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> SettingsContract:
-    async with db.session() as session:
-        row = await session.get(AppSettings, 1)
-        if row is None:
-            row = AppSettings(id=1, transfer_limit_kbps=payload.transfer_limit_kbps)
-            session.add(row)
-        else:
-            row.transfer_limit_kbps = payload.transfer_limit_kbps
-        await session.commit()
-    await orchestrator.limiter.set_limit_kbps(payload.transfer_limit_kbps)
-    return SettingsContract(
-        transfer_limit_kbps=orchestrator.limiter.limit_kbps
+class SettingsInfo(SettingsInput):
+    workers_started: bool
+    output_dir: str
+    output_dir_available: bool
+
+
+@router.get("/settings")
+async def get_settings(services: ServicesDep) -> SettingsInfo:
+    app_settings = await services.db.app_settings()
+    output_dir = services.settings.output_dir
+    return SettingsInfo(
+        transfer_limit_kbps=app_settings.transfer_limit_kbps,
+        scan_interval_seconds=app_settings.scan_interval_seconds,
+        settle_seconds=app_settings.settle_seconds,
+        start_workers_automatically=app_settings.start_workers_automatically,
+        workers_started=services.pool.started,
+        output_dir=str(output_dir),
+        output_dir_available=await asyncio.to_thread(output_dir.is_dir),
     )
+
+
+@router.put("/settings")
+async def update_settings(settings_input: SettingsInput, services: ServicesDep) -> SettingsInfo:
+    async with services.db.session() as session:
+        app_settings = await session.get_one(AppSettings, 1)
+        for name, value in settings_input.model_dump().items():
+            setattr(app_settings, name, value)
+        await session.commit()
+    await services.limiter.set_limit_kbps(settings_input.transfer_limit_kbps)
+    services.scanner.request_scan()  # Otherwise it still waits for the old interval.
+    services.live.changed("settings")
+    return await get_settings(services)

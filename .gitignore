@@ -3,7 +3,6 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.vscode
 .mypy_cache
 .pytest_cache/
 frontend/node_modules/
@@ -11,3 +10,4 @@ frontend/dist/
 frontend/openapi.json
 data/
 *.db.bak-*
+debug-output

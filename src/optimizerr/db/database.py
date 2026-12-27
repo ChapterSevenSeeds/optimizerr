@@ -79,8 +79,20 @@ class DatabaseManager:
     async def _ensure_seed_data(self) -> None:
         async with self.session() as session:
             if await session.get(AppSettings, 1) is None:
-                session.add(AppSettings(id=1, transfer_limit_kbps=20000))
+                session.add(
+                    AppSettings(
+                        id=1,
+                        transfer_limit_kbps=20000,
+                        scan_interval_seconds=300,
+                        settle_seconds=10,
+                        start_workers_automatically=True,
+                    )
+                )
             await session.commit()
+
+    async def app_settings(self) -> AppSettings:
+        async with self.session() as session:
+            return await session.get_one(AppSettings, 1)
 
     async def close(self) -> None:
         await self.engine.dispose()

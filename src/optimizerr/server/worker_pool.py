@@ -4,214 +4,264 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, select, update
 
-from optimizerr import PROTOCOL_VERSION
 from optimizerr.config import ServerSettings
-from optimizerr.db import DatabaseManager
-from optimizerr.db.models import Worker
+from optimizerr.db import DatabaseManager, Library, MediaFile, Worker
+from optimizerr.server.flow import Flow
+from optimizerr.server.live import LiveUpdates
+from optimizerr.server.media_files import MediaFiles
 from optimizerr.server.notifications import NotificationService
-from optimizerr.server.state import AttemptRequeue, RuntimeState, WorkerRuntime
-from optimizerr.server.worker_client import (
-    WorkerAuthError,
-    WorkerClient,
-    WorkerClientError,
+from optimizerr.server.rate_limiter import TransferRateLimiter
+from optimizerr.server.worker_connection import (
+    OUTAGE_LIMIT_SECONDS,
+    WorkerConnection,
+    WorkerUnavailable,
 )
-from optimizerr.shared.models import WorkerContract
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
+# Disk space a worker needs on top of the source, mostly for the result.
+SPARE_DISK_BYTES = 5 * 1024**3
+
 
 class WorkerPool:
-    """Tracks registered workers, their health, and their HTTP connections.
-
-    Never writes job state. When a worker disappears, the owning JobManager
-    notices on its next pass and releases the worker's attempts.
-    """
+    """Follows every enabled worker, and feeds each one queued files, one at a time."""
 
     def __init__(
         self,
-        db: DatabaseManager,
         settings: ServerSettings,
-        state: RuntimeState,
-        client: WorkerClient,
+        db: DatabaseManager,
+        limiter: TransferRateLimiter,
+        live: LiveUpdates,
         notifications: NotificationService,
+        media_files: MediaFiles,
+        started: bool,
     ) -> None:
-        self.db = db
         self.settings = settings
-        self.state = state
-        self.client = client
+        self.db = db
+        self.limiter = limiter
+        self.live = live
         self.notifications = notifications
-        self.on_workers_changed: Callable[[], None] | None = None
+        self.media_files = media_files
+        # Workers stay connected but get no files until this is true.
+        self.started = started
+        # All keyed by worker ID.
+        self.connections: dict[int, WorkerConnection] = {}
+        self.flows: dict[int, Flow] = {}
+        self._flow_tasks: dict[int, asyncio.Task[None]] = {}
+        self._worker_tasks: dict[int, list[asyncio.Task[None]]] = {}
+        self._closing = False
 
-    @property
-    def workers(self) -> dict[int, WorkerRuntime]:
-        return self.state.workers
+    async def open(self) -> None:
+        async with self.db.session() as session:
+            workers = (await session.scalars(select(Worker))).all()
+        for worker in workers:
+            await self.connect(worker)
 
-    def get(self, worker_id: int) -> WorkerRuntime | None:
-        return self.state.workers.get(worker_id)
+    async def close(self) -> None:
+        """Let go of the workers. They keep working, and the next `open` continues."""
+        self._closing = True
+        for worker_id in list(self._worker_tasks):
+            await self.disconnect(worker_id)
 
-    def runtime_for(self, worker_id: int) -> WorkerRuntime:
-        runtime = self.state.workers.get(worker_id)
-        if runtime is None:
-            raise AttemptRequeue("Worker no longer exists")
-        if runtime.protocol_ok is False:
-            raise AttemptRequeue(f"Worker {runtime.name} uses an incompatible protocol")
-        return runtime
+    async def connect(self, worker: Worker) -> None:
+        """Start using a worker, or apply its changed settings."""
+        await self.disconnect(worker.id)
+        if worker.enabled:
+            connection = WorkerConnection(worker, self.limiter, self.live, self.notifications)
+            self.connections[worker.id] = connection
+            self._worker_tasks[worker.id] = [
+                asyncio.create_task(self._feed(connection)),
+                asyncio.create_task(connection.run()),
+            ]
 
-    async def sync_from_db(self) -> None:
-        async with self.state.state_lock:
-            async with self.db.session() as session:
-                rows = (
-                    await session.execute(select(Worker).order_by(Worker.id))
-                ).scalars().all()
-            seen: set[int] = set()
-            changed = False
-            for row in rows:
-                seen.add(row.id)
-                runtime = self.state.workers.get(row.id)
-                if runtime is None:
-                    self.state.workers[row.id] = WorkerRuntime(
-                        id=row.id,
-                        name=row.name,
-                        url=row.url,
-                        api_key=row.api_key,
-                        enabled=row.enabled,
-                    )
-                    changed = True
-                else:
-                    connection_changed = (
-                        runtime.url != row.url or runtime.api_key != row.api_key
-                    )
-                    if (
-                        runtime.name != row.name
-                        or connection_changed
-                        or runtime.enabled != row.enabled
-                    ):
-                        runtime.name = row.name
-                        runtime.url = row.url
-                        runtime.api_key = row.api_key
-                        runtime.enabled = row.enabled
-                        if connection_changed:
-                            # Discard health from the old connection.
-                            runtime.online = False
-                            runtime.status = None
-                            runtime.last_ok = None
-                            runtime.last_seen_at = None
-                            runtime.protocol_ok = None
-                            runtime.last_error = None
-                        changed = True
-            missing = [worker_id for worker_id in self.state.workers if worker_id not in seen]
-            for worker_id in missing:
-                self.state.workers.pop(worker_id, None)
-                changed = True
-        if changed:
-            self._notify_changed()
+    async def disconnect(self, worker_id: int) -> None:
+        """Stop using a worker. The file it was processing goes back to the queue."""
+        for task in self._worker_tasks.pop(worker_id, []):
+            await _cancel(task)
+        if connection := self.connections.pop(worker_id, None):
+            await connection.close()
+        self.live.changed("workers")
 
-    def _notify_changed(self) -> None:
-        if self.on_workers_changed is not None:
-            self.on_workers_changed()
+    def start_workers(self) -> None:
+        self.started = True
+        self.wake()
+        self.live.changed("settings")
 
-    async def delete_job(self, worker_id: int, attempt_id: str) -> None:
-        runtime = self.state.workers.get(worker_id)
-        if runtime is None or runtime.protocol_ok is False:
-            return
-        await self.client.delete_job(runtime.url, runtime.api_key, attempt_id)
+    def wake(self) -> None:
+        """Make idle workers look for a file again."""
+        for connection in self.connections.values():
+            connection.changed.set()
 
-    async def health_loop(self) -> None:
-        while not self.state.stopping:
-            try:
-                await self.sync_from_db()
-                worker_ids = list(self.state.workers)
-                if worker_ids:
-                    await asyncio.gather(
-                        *(self._poll_worker(worker_id) for worker_id in worker_ids),
-                        return_exceptions=False,
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("Worker health poll failed")
-            await asyncio.sleep(self.settings.worker_poll_interval_seconds)
+    async def stop_flows(self, matches: Callable[[MediaFile], bool]) -> None:
+        for worker_id, flow in list(self.flows.items()):
+            if matches(flow.file):
+                await _cancel(self._flow_tasks[worker_id])
 
-    async def _poll_worker(self, worker_id: int) -> None:
-        runtime = self.state.workers.get(worker_id)
-        if runtime is None:
-            return
-        try:
-            status = await self.client.get_status(runtime.url, runtime.api_key, timeout=2.0)
-        except (WorkerAuthError, WorkerClientError) as exc:
-            runtime.last_error = str(exc)
-            return
-        was_online = runtime.online
-        runtime.online = True
-        runtime.last_ok = time.monotonic()
-        runtime.last_seen_at = datetime.now(timezone.utc)
-        runtime.status = status
-        runtime.last_error = None
-        runtime.protocol_ok = status.protocol_version == PROTOCOL_VERSION
-        if not was_online:
-            self._notify_changed()
-        if not runtime.protocol_ok:
-            runtime.last_error = (
-                f"Incompatible worker protocol {status.protocol_version}; "
-                f"server expects {PROTOCOL_VERSION}"
+    async def requeue_interrupted(self) -> None:
+        """Queue what was processing before a restart, if no worker continued with it."""
+        await asyncio.sleep(OUTAGE_LIMIT_SECONDS)
+        async with self.db.session() as session:
+            await session.execute(
+                update(MediaFile)
+                .where(MediaFile.status == "processing", MediaFile.id.not_in(self._active_ids()))
+                .values(status="queued")
             )
-        if not was_online:
-            log.info(f"Worker online: {runtime.name} ({runtime.url})")
-            self.notifications.notify(
-                "Worker online",
-                f"Worker {runtime.name} is online (version {status.version}).",
-            )
-        # Clean up jobs the worker still has that the server no longer owns.
-        if runtime.protocol_ok and status.job is not None:
-            attempt_id = status.job.attempt_id
-            if attempt_id not in self.state.active_attempts:
-                await self.client.delete_job(runtime.url, runtime.api_key, attempt_id)
+            await session.commit()
+        self.live.changed("files")
+        self.wake()
 
-    async def reaper_loop(self) -> None:
-        while not self.state.stopping:
+    def _active_ids(self) -> list[int]:
+        return [flow.file.id for flow in self.flows.values()]
+
+    async def _feed(self, worker: WorkerConnection) -> None:
+        while True:
+            worker.changed.clear()
             try:
-                now = time.monotonic()
-                for runtime in list(self.state.workers.values()):
-                    if (
-                        runtime.online
-                        and runtime.last_ok is not None
-                        and now - runtime.last_ok > self.settings.worker_offline_threshold_seconds
-                    ):
-                        runtime.online = False
-                        log.warning(f"Worker offline: {runtime.name} ({runtime.url})")
-                        self.notifications.notify(
-                            "Worker offline",
-                            f"Worker {runtime.name} has not responded and is now offline.",
-                        )
-                        self._notify_changed()
-            except asyncio.CancelledError:
-                raise
+                file = await self._next_file(worker)
+                if file is not None:
+                    await self._process(file, worker)
+                    continue
             except Exception:
-                log.exception("Worker reaper failed")
-            await asyncio.sleep(0.2)
+                log.exception(f"Unexpected error while using worker {worker.name}")
+            # Every worker reports at least twice a minute, so files that settle are noticed.
+            await worker.changed.wait()
 
-    def contract(self, runtime: WorkerRuntime) -> WorkerContract:
-        current_job_id: int | None = None
-        for ar in self.state.active_attempts.values():
-            if ar.worker_id == runtime.id:
-                current_job_id = ar.job_id
-                break
-        status = runtime.status
-        return WorkerContract(
-            id=runtime.id,
-            name=runtime.name,
-            url=runtime.url,
-            enabled=runtime.enabled,
-            online=runtime.online,
-            api_key_set=bool(runtime.api_key),
-            last_seen_at=runtime.last_seen_at,
-            version=status.version if status is not None else None,
-            free_disk_bytes=status.free_disk_bytes if status is not None else None,
-            current_job_id=current_job_id,
-            protocol_ok=runtime.protocol_ok,
-            last_error=runtime.last_error,
+    async def _next_file(self, worker: WorkerConnection) -> MediaFile | None:
+        if not self.started or not worker.online or worker.state is None:
+            return None
+
+        waiting = MediaFile.status.in_(["queued", "processing"])
+        async with self.db.session() as session:
+            query = select(Library).where(
+                Library.id.in_(select(MediaFile.library_id).where(waiting))
+            )
+            libraries = (await session.scalars(query)).all()
+        available_ids = [lib.id for lib in libraries if await asyncio.to_thread(lib.is_available)]
+        if not available_ids or not await asyncio.to_thread(self.settings.output_dir.is_dir):
+            return None
+        available = MediaFile.library_id.in_(available_ids)
+
+        # The worker still has a file from before the server restarted.
+        if job := worker.state.job:
+            file = await self._claim(
+                available,
+                waiting,
+                MediaFile.id == job.file.file_id,
+                MediaFile.id.not_in(self._active_ids()),
+                MediaFile.size_bytes == job.file.size_bytes,
+                MediaFile.mtime_ns == job.file.mtime_ns,
+            )
+            if file is None:
+                # This frees its disk space, and makes the worker report its new state.
+                await worker.discard_job()
+            return file
+
+        # Files that changed very recently may still be being copied.
+        settle_seconds = (await self.db.app_settings()).settle_seconds
+        queued = and_(
+            MediaFile.status == "queued", MediaFile.updated_at <= time.time() - settle_seconds
         )
+        max_bytes = worker.state.free_disk_bytes - SPARE_DISK_BYTES
+        file = await self._claim(available, queued, MediaFile.size_bytes <= max_bytes)
+        if file is None and await self._is_any(available, queued):
+            worker.error = "Not enough free disk space for the queued files"
+            self.live.changed("workers")
+        return file
+
+    async def _is_any(self, *conditions: ColumnElement[bool]) -> bool:
+        async with self.db.session() as session:
+            return await session.scalar(select(MediaFile.id).where(*conditions).limit(1)) is not None
+
+    async def _claim(self, *conditions: ColumnElement[bool]) -> MediaFile | None:
+        """Mark the next matching file as processing, in one statement so no two workers get it."""
+        next_id = (
+            select(MediaFile.id)
+            .where(*conditions)
+            .order_by(MediaFile.updated_at, MediaFile.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+        async with self.db.session() as session:
+            file_id = await session.scalar(
+                update(MediaFile)
+                .where(MediaFile.id == next_id)
+                .values(status="processing")
+                .returning(MediaFile.id)
+            )
+            await session.commit()
+            if file_id is None:
+                return None
+            self.live.changed("files")
+            return await session.get(MediaFile, file_id)
+
+    async def _process(self, file: MediaFile, worker: WorkerConnection) -> None:
+        flow = Flow(
+            file,
+            worker,
+            self.settings.output_dir,
+            self.notifications,
+            lambda: self.live.changed("workers"),
+        )
+        # A separate task, so one flow can be stopped without stopping the worker's loop.
+        task = asyncio.create_task(self._run_flow(flow))
+        self.flows[worker.id] = flow
+        self._flow_tasks[worker.id] = task
+        try:
+            await asyncio.wait([task])
+        finally:
+            await _cancel(task)
+            del self.flows[worker.id]
+            del self._flow_tasks[worker.id]
+            self.live.changed("workers")
+
+    async def _run_flow(self, flow: Flow) -> None:
+        file = flow.file
+        try:
+            if not await self._is_unchanged(file):
+                return
+            log.info(f"Starting the flow for {file.source} on worker {flow.worker.name}")
+            await flow.run()
+        except asyncio.CancelledError:
+            if not self._closing:
+                await flow.worker.discard_job()
+                await self._requeue(file)
+            raise
+        except WorkerUnavailable as exc:
+            log.warning(f"Stopped the flow for {file.source}: {exc}")
+            await self._requeue(file)
+        except Exception as exc:
+            await flow.worker.discard_job()
+            await self.media_files.mark_errored(file, exc)
+        else:
+            await flow.worker.discard_job()
+            if await self.media_files.change_status(file.id, "processing", "finished"):
+                log.info(f"Finished the flow for {file.source}")
+
+    async def _is_unchanged(self, file: MediaFile) -> bool:
+        """Compare a file with what the last scan saw. If it differs, it has to settle again."""
+        changes: dict[str, int] = {}
+        try:
+            stat = await asyncio.to_thread(file.source.stat)
+        except OSError as exc:
+            log.warning(f"Could not read {file.source}: {exc}")  # The next scan may remove it.
+        else:
+            if (stat.st_size, stat.st_mtime_ns) == (file.size_bytes, file.mtime_ns):
+                return True
+            changes = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        await self.media_files.change_status(file.id, "processing", "queued", **changes)
+        return False
+
+    async def _requeue(self, file: MediaFile) -> None:
+        """Put a file back in its old place in the queue."""
+        await self.media_files.change_status(
+            file.id, "processing", "queued", updated_at=file.updated_at
+        )
+        self.wake()
+
+
+async def _cancel(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    await asyncio.wait([task])

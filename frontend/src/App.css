@@ -1,25 +1,13 @@
-.app-shell {
-  min-height: 100vh;
+[data-mantine-color-scheme="light"] body {
   background: var(--mantine-color-gray-0);
 }
 
-.page-scroll {
+.file-list {
+  max-height: 480px;
   overflow-y: auto;
 }
 
-.job-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: var(--mantine-spacing-md);
-}
-
-.list-scroll {
-  max-height: 420px;
-  overflow-y: auto;
-  padding-right: 0.25rem;
-}
-
-.mono {
+.path {
   font-family: var(--mantine-font-family-monospace);
   overflow-wrap: anywhere;
 }
