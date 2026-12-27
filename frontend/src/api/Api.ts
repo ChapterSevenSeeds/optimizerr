@@ -16,263 +16,137 @@ export interface HTTPValidationError {
   detail?: ValidationError[];
 }
 
-/** JobContract */
-export interface JobContract {
-  /** Display Name */
-  display_name: string;
-  /** Error String */
-  error_string?: string | null;
-  /**
-   * File Id
-   * @default 0
-   */
-  file_id?: number;
-  /**
-   * File Revision
-   * @default 0
-   */
-  file_revision?: number;
-  /** Id */
-  id: number;
-  /** Next Retry At */
-  next_retry_at?: string | null;
-  /** Output Path */
-  output_path: string;
-  /** Processing Tries */
-  processing_tries: number;
-  progress?: ProgressContract | null;
-  /** Source Path */
-  source_path: string;
-  /** State */
-  state:
-    | "pending"
-    | "queued"
-    | "uploading"
-    | "transcoding"
-    | "downloading"
-    | "finished"
-    | "failed"
-    | "skipped"
-    | "blocked"
-    | "cancelled";
-  /** Worker Id */
-  worker_id?: number | null;
-  /** Worker Name */
-  worker_name?: string | null;
-}
-
-/** LibraryContract */
-export interface LibraryContract {
-  /** Available */
-  available: boolean;
+/** LibraryInfo */
+export interface LibraryInfo {
   /** Id */
   id: number;
   /** Name */
   name: string;
   /** Path */
   path: string;
+  /** Available */
+  available: boolean;
 }
 
-/** LibraryCreate */
-export interface LibraryCreate {
+/** LibraryInput */
+export interface LibraryInput {
   /** Name */
-  name?: string | null;
-  /**
-   * Path
-   * @minLength 1
-   * @maxLength 4000
-   */
+  name: string;
+  /** Path */
   path: string;
 }
 
-/** MessageResponse */
-export interface MessageResponse {
-  /** Message */
-  message: string;
+/** MediaFileInfo */
+export interface MediaFileInfo {
+  /** Id */
+  id: number;
+  /** Path */
+  path: string;
+  /** Error */
+  error: string | null;
 }
 
-/** NotificationContract */
-export interface NotificationContract {
-  /** Enabled */
-  enabled: boolean;
+/** MediaFileList */
+export interface MediaFileList {
+  /** Total */
+  total: number;
+  /** Files */
+  files: MediaFileInfo[];
+}
+
+/** NotificationInfo */
+export interface NotificationInfo {
   /** Id */
   id: number;
   /** Name */
   name: string;
   /** Url Masked */
   url_masked: string;
-  /** Url Set */
-  url_set: boolean;
+  /** Enabled */
+  enabled: boolean;
 }
 
-/** NotificationCreate */
-export interface NotificationCreate {
-  /**
-   * Enabled
-   * @default true
-   */
-  enabled?: boolean;
+/** NotificationInput */
+export interface NotificationInput {
   /**
    * Name
    * @minLength 1
    * @maxLength 100
    */
   name: string;
+  /** Url */
+  url?: string | null;
   /**
-   * Url
-   * @minLength 1
-   * @maxLength 1000
+   * Enabled
+   * @default true
    */
-  url: string;
+  enabled?: boolean;
 }
 
 /** NotificationTestResult */
 export interface NotificationTestResult {
-  /** Message */
-  message: string;
   /** Ok */
   ok: boolean;
+  /** Message */
+  message: string;
 }
 
-/** NotificationUpdate */
-export interface NotificationUpdate {
-  /** Enabled */
-  enabled?: boolean | null;
-  /** Name */
-  name?: string | null;
-  /** Url */
-  url?: string | null;
+/** SettingsInfo */
+export interface SettingsInfo {
+  /** Transfer Limit Kbps */
+  transfer_limit_kbps: number;
+  /** Output Dir */
+  output_dir: string;
+  /** Output Dir Available */
+  output_dir_available: boolean;
 }
 
-/** OutputDirectoryContract */
-export interface OutputDirectoryContract {
-  /** Available */
-  available: boolean;
-  /** Configured */
-  configured: boolean;
-  /** Path */
-  path?: string | null;
-}
-
-/** OutputDirectoryUpdate */
-export interface OutputDirectoryUpdate {
-  /**
-   * Path
-   * @minLength 1
-   * @maxLength 4000
-   */
-  path: string;
-}
-
-/** ProgressContract */
-export interface ProgressContract {
-  /** Eta Seconds */
-  eta_seconds: number | null;
-  /** Percent */
-  percent: number | null;
-  /** Processed */
-  processed: number;
-  /** Total */
-  total: number;
-  /** Unit */
-  unit: "bytes" | "seconds";
-}
-
-/** SettingsContract */
-export interface SettingsContract {
+/** SettingsInput */
+export interface SettingsInput {
   /**
    * Transfer Limit Kbps
-   * Global transfer limit in KiB/s. 0 means unlimited.
    * @min 0
    */
   transfer_limit_kbps: number;
 }
 
-/** StatsResponseContract */
-export interface StatsResponseContract {
-  /**
-   * Generated At
-   * @format date-time
-   */
-  generated_at: string;
-  /** Jobs */
-  jobs: JobContract[];
-  /**
-   * Total Errored Jobs
-   * @default 0
-   */
-  total_errored_jobs?: number;
-  /**
-   * Total Finished Jobs
-   * @default 0
-   */
-  total_finished_jobs?: number;
-  /**
-   * Total Queued Jobs
-   * @default 0
-   */
-  total_queued_jobs?: number;
-  /** Transfer Limit Kbps */
-  transfer_limit_kbps: number;
-  /** Workers */
-  workers: WorkerContract[];
-}
-
 /** ValidationError */
 export interface ValidationError {
-  /** Context */
-  ctx?: object;
-  /** Input */
-  input?: any;
   /** Location */
   loc: (string | number)[];
   /** Message */
   msg: string;
   /** Error Type */
   type: string;
+  /** Input */
+  input?: any;
+  /** Context */
+  ctx?: object;
 }
 
-/** WorkerContract */
-export interface WorkerContract {
-  /** Api Key Set */
-  api_key_set: boolean;
-  /** Current Job Id */
-  current_job_id?: number | null;
-  /** Enabled */
-  enabled: boolean;
-  /** Free Disk Bytes */
-  free_disk_bytes?: number | null;
+/** WorkerInfo */
+export interface WorkerInfo {
   /** Id */
   id: number;
-  /** Last Error */
-  last_error?: string | null;
-  /** Last Seen At */
-  last_seen_at?: string | null;
   /** Name */
   name: string;
-  /** Online */
-  online: boolean;
-  /** Protocol Ok */
-  protocol_ok?: boolean | null;
   /** Url */
   url: string;
-  /** Version */
-  version?: string | null;
+  /** Enabled */
+  enabled: boolean;
+  /** Online */
+  online: boolean;
+  /** Error */
+  error: string | null;
+  /** Encoder */
+  encoder: string | null;
+  /** Free Disk Bytes */
+  free_disk_bytes: number | null;
+  job: WorkerJobInfo | null;
 }
 
-/** WorkerCreate */
-export interface WorkerCreate {
-  /**
-   * Api Key
-   * @minLength 8
-   * @maxLength 500
-   */
-  api_key: string;
-  /**
-   * Enabled
-   * @default true
-   */
-  enabled?: boolean;
+/** WorkerInput */
+export interface WorkerInput {
   /**
    * Name
    * @minLength 1
@@ -281,80 +155,66 @@ export interface WorkerCreate {
   name: string;
   /**
    * Url
-   * @minLength 1
-   * @maxLength 500
+   * @pattern ^https?://[^/\s]+
    */
   url: string;
-}
-
-/** WorkerTestResult */
-export interface WorkerTestResult {
-  /** Free Disk Bytes */
-  free_disk_bytes?: number | null;
-  /** Message */
-  message: string;
-  /** Ok */
-  ok: boolean;
-  /** Version */
-  version?: string | null;
-}
-
-/** WorkerUpdate */
-export interface WorkerUpdate {
   /** Api Key */
   api_key?: string | null;
-  /** Enabled */
-  enabled?: boolean | null;
-  /** Name */
-  name?: string | null;
-  /** Url */
-  url?: string | null;
+  /**
+   * Enabled
+   * @default true
+   */
+  enabled?: boolean;
 }
 
-export type ServerHealthData = MessageResponse;
+/** WorkerJobInfo */
+export interface WorkerJobInfo {
+  /** Path */
+  path: string;
+  /** Step */
+  step: string;
+  /** Progress */
+  progress: number;
+  /** Eta Seconds */
+  eta_seconds: number | null;
+}
 
-export type GetJobData = JobContract;
+/** Response List Libraries */
+export type ListLibrariesData = LibraryInfo[];
 
-export type RetryJobData = MessageResponse;
-
-/** Response Listlibraries */
-export type ListLibrariesData = LibraryContract[];
-
-export type CreateLibraryData = LibraryContract;
+export type CreateLibraryData = LibraryInfo;
 
 export type DeleteLibraryData = any;
 
-/** Response Listnotifications */
-export type ListNotificationsData = NotificationContract[];
+export type ListFilesData = MediaFileList;
 
-export type CreateNotificationData = NotificationContract;
+export type FinishFileData = any;
+
+export type RetryFileData = any;
+
+/** Response List Notifications */
+export type ListNotificationsData = NotificationInfo[];
+
+export type CreateNotificationData = NotificationInfo;
+
+export type UpdateNotificationData = NotificationInfo;
 
 export type DeleteNotificationData = any;
 
-export type UpdateNotificationData = NotificationContract;
-
 export type TestNotificationData = NotificationTestResult;
 
-export type GetOutputDirectoryData = OutputDirectoryContract;
+export type GetSettingsData = SettingsInfo;
 
-export type UpdateOutputDirectoryData = OutputDirectoryContract;
+export type UpdateSettingsData = SettingsInfo;
 
-export type GetSettingsData = SettingsContract;
+/** Response List Workers */
+export type ListWorkersData = WorkerInfo[];
 
-export type UpdateSettingsData = SettingsContract;
+export type CreateWorkerData = WorkerInfo;
 
-export type GetStatsData = StatsResponseContract;
-
-/** Response Listworkers */
-export type ListWorkersData = WorkerContract[];
-
-export type CreateWorkerData = WorkerContract;
+export type UpdateWorkerData = WorkerInfo;
 
 export type DeleteWorkerData = any;
-
-export type UpdateWorkerData = WorkerContract;
-
-export type TestWorkerData = WorkerTestResult;
 
 export type QueryParamsType = Record<string | number, any>;
 export type ResponseFormat = keyof Omit<Body, "body" | "bodyUsed">;
@@ -614,58 +474,11 @@ export class HttpClient<SecurityDataType = unknown> {
 /**
  * @title Optimizerr API
  * @version 2.0.0
- *
- * Server UI/control API and worker transfer/execution protocol.
  */
 export class OptimizerrApi<
   SecurityDataType extends unknown,
 > extends HttpClient<SecurityDataType> {
   api = {
-    /**
-     * No description
-     *
-     * @name ServerHealth
-     * @summary Health
-     * @request GET:/api/health
-     */
-    serverHealth: (params: RequestParams = {}) =>
-      this.request<ServerHealthData, any>({
-        path: `/api/health`,
-        method: "GET",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name GetJob
-     * @summary Get Job
-     * @request GET:/api/jobs/{job_id}
-     */
-    getJob: (jobId: number, params: RequestParams = {}) =>
-      this.request<GetJobData, HTTPValidationError>({
-        path: `/api/jobs/${jobId}`,
-        method: "GET",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name RetryJob
-     * @summary Retry Job
-     * @request POST:/api/jobs/{job_id}/retry
-     */
-    retryJob: (jobId: number, params: RequestParams = {}) =>
-      this.request<RetryJobData, HTTPValidationError>({
-        path: `/api/jobs/${jobId}/retry`,
-        method: "POST",
-        format: "json",
-        ...params,
-      }),
-
     /**
      * No description
      *
@@ -688,7 +501,7 @@ export class OptimizerrApi<
      * @summary Create Library
      * @request POST:/api/libraries
      */
-    createLibrary: (data: LibraryCreate, params: RequestParams = {}) =>
+    createLibrary: (data: LibraryInput, params: RequestParams = {}) =>
       this.request<CreateLibraryData, HTTPValidationError>({
         path: `/api/libraries`,
         method: "POST",
@@ -709,6 +522,67 @@ export class OptimizerrApi<
       this.request<DeleteLibraryData, HTTPValidationError>({
         path: `/api/libraries/${libraryId}`,
         method: "DELETE",
+        ...params,
+      }),
+
+    /**
+     * @description The first files with a status: the queue in order, anything else newest first.
+     *
+     * @name ListFiles
+     * @summary List Files
+     * @request GET:/api/files
+     */
+    listFiles: (
+      query: {
+        /** Status */
+        status:
+          | "pending"
+          | "queued"
+          | "processing"
+          | "finished"
+          | "skipped"
+          | "errored";
+        /**
+         * Search
+         * @default ""
+         */
+        search?: string;
+      },
+      params: RequestParams = {},
+    ) =>
+      this.request<ListFilesData, HTTPValidationError>({
+        path: `/api/files`,
+        method: "GET",
+        query: query,
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * @description Mark a queued file as finished without processing it.
+     *
+     * @name FinishFile
+     * @summary Finish File
+     * @request POST:/api/files/{file_id}/finish
+     */
+    finishFile: (fileId: number, params: RequestParams = {}) =>
+      this.request<FinishFileData, HTTPValidationError>({
+        path: `/api/files/${fileId}/finish`,
+        method: "POST",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name RetryFile
+     * @summary Retry File
+     * @request POST:/api/files/{file_id}/retry
+     */
+    retryFile: (fileId: number, params: RequestParams = {}) =>
+      this.request<RetryFileData, HTTPValidationError>({
+        path: `/api/files/${fileId}/retry`,
+        method: "POST",
         ...params,
       }),
 
@@ -734,13 +608,31 @@ export class OptimizerrApi<
      * @summary Create Notification
      * @request POST:/api/notifications
      */
-    createNotification: (
-      data: NotificationCreate,
-      params: RequestParams = {},
-    ) =>
+    createNotification: (data: NotificationInput, params: RequestParams = {}) =>
       this.request<CreateNotificationData, HTTPValidationError>({
         path: `/api/notifications`,
         method: "POST",
+        body: data,
+        type: "application/json",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name UpdateNotification
+     * @summary Update Notification
+     * @request PUT:/api/notifications/{target_id}
+     */
+    updateNotification: (
+      targetId: number,
+      data: NotificationInput,
+      params: RequestParams = {},
+    ) =>
+      this.request<UpdateNotificationData, HTTPValidationError>({
+        path: `/api/notifications/${targetId}`,
+        method: "PUT",
         body: data,
         type: "application/json",
         format: "json",
@@ -764,27 +656,6 @@ export class OptimizerrApi<
     /**
      * No description
      *
-     * @name UpdateNotification
-     * @summary Update Notification
-     * @request PATCH:/api/notifications/{target_id}
-     */
-    updateNotification: (
-      targetId: number,
-      data: NotificationUpdate,
-      params: RequestParams = {},
-    ) =>
-      this.request<UpdateNotificationData, HTTPValidationError>({
-        path: `/api/notifications/${targetId}`,
-        method: "PATCH",
-        body: data,
-        type: "application/json",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
      * @name TestNotification
      * @summary Test Notification
      * @request POST:/api/notifications/{target_id}/test
@@ -793,41 +664,6 @@ export class OptimizerrApi<
       this.request<TestNotificationData, HTTPValidationError>({
         path: `/api/notifications/${targetId}/test`,
         method: "POST",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name GetOutputDirectory
-     * @summary Get Output Directory
-     * @request GET:/api/output-directory
-     */
-    getOutputDirectory: (params: RequestParams = {}) =>
-      this.request<GetOutputDirectoryData, any>({
-        path: `/api/output-directory`,
-        method: "GET",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name UpdateOutputDirectory
-     * @summary Update Output Directory
-     * @request PUT:/api/output-directory
-     */
-    updateOutputDirectory: (
-      data: OutputDirectoryUpdate,
-      params: RequestParams = {},
-    ) =>
-      this.request<UpdateOutputDirectoryData, HTTPValidationError>({
-        path: `/api/output-directory`,
-        method: "PUT",
-        body: data,
-        type: "application/json",
         format: "json",
         ...params,
       }),
@@ -854,27 +690,12 @@ export class OptimizerrApi<
      * @summary Update Settings
      * @request PUT:/api/settings
      */
-    updateSettings: (data: SettingsContract, params: RequestParams = {}) =>
+    updateSettings: (data: SettingsInput, params: RequestParams = {}) =>
       this.request<UpdateSettingsData, HTTPValidationError>({
         path: `/api/settings`,
         method: "PUT",
         body: data,
         type: "application/json",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name GetStats
-     * @summary Get the current queue, jobs, workers and transfer settings
-     * @request GET:/api/stats
-     */
-    getStats: (params: RequestParams = {}) =>
-      this.request<GetStatsData, any>({
-        path: `/api/stats`,
-        method: "GET",
         format: "json",
         ...params,
       }),
@@ -901,10 +722,31 @@ export class OptimizerrApi<
      * @summary Create Worker
      * @request POST:/api/workers
      */
-    createWorker: (data: WorkerCreate, params: RequestParams = {}) =>
+    createWorker: (data: WorkerInput, params: RequestParams = {}) =>
       this.request<CreateWorkerData, HTTPValidationError>({
         path: `/api/workers`,
         method: "POST",
+        body: data,
+        type: "application/json",
+        format: "json",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name UpdateWorker
+     * @summary Update Worker
+     * @request PUT:/api/workers/{worker_id}
+     */
+    updateWorker: (
+      workerId: number,
+      data: WorkerInput,
+      params: RequestParams = {},
+    ) =>
+      this.request<UpdateWorkerData, HTTPValidationError>({
+        path: `/api/workers/${workerId}`,
+        method: "PUT",
         body: data,
         type: "application/json",
         format: "json",
@@ -922,42 +764,6 @@ export class OptimizerrApi<
       this.request<DeleteWorkerData, HTTPValidationError>({
         path: `/api/workers/${workerId}`,
         method: "DELETE",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name UpdateWorker
-     * @summary Update Worker
-     * @request PATCH:/api/workers/{worker_id}
-     */
-    updateWorker: (
-      workerId: number,
-      data: WorkerUpdate,
-      params: RequestParams = {},
-    ) =>
-      this.request<UpdateWorkerData, HTTPValidationError>({
-        path: `/api/workers/${workerId}`,
-        method: "PATCH",
-        body: data,
-        type: "application/json",
-        format: "json",
-        ...params,
-      }),
-
-    /**
-     * No description
-     *
-     * @name TestWorker
-     * @summary Test Worker
-     * @request POST:/api/workers/{worker_id}/test
-     */
-    testWorker: (workerId: number, params: RequestParams = {}) =>
-      this.request<TestWorkerData, HTTPValidationError>({
-        path: `/api/workers/${workerId}/test`,
-        method: "POST",
-        format: "json",
         ...params,
       }),
   };

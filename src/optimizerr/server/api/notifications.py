@@ -1,143 +1,106 @@
 from __future__ import annotations
 
 import apprise
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from optimizerr.db import DatabaseManager
-from optimizerr.db.models import NotificationTarget
-from optimizerr.server.dependencies import get_db, get_notifications
-from optimizerr.server.notifications import NotificationService, mask_apprise_url
-from optimizerr.shared.models import (
-    NotificationContract,
-    NotificationCreate,
-    NotificationTestResult,
-    NotificationUpdate,
-)
+from optimizerr.db import NotificationTarget
+from optimizerr.server.notifications import mask_apprise_url
+from optimizerr.server.services import ServicesDep
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 
 
-def validate_apprise_url(url: str) -> str:
-    normalized = url.strip()
-    probe = apprise.Apprise()
-    if not normalized or not probe.add(normalized):
-        raise HTTPException(status_code=422, detail="Invalid Apprise notification URL")
-    return normalized
+class NotificationInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    # Omit it to keep the current URL when updating.
+    url: str | None = None
+    enabled: bool = True
 
 
-def notification_contract(target: NotificationTarget) -> NotificationContract:
-    return NotificationContract(
+class NotificationInfo(BaseModel):
+    id: int
+    name: str
+    url_masked: str
+    enabled: bool
+
+
+class NotificationTestResult(BaseModel):
+    ok: bool
+    message: str
+
+
+def to_info(target: NotificationTarget) -> NotificationInfo:
+    return NotificationInfo(
         id=target.id,
         name=target.name,
         url_masked=mask_apprise_url(target.url),
-        url_set=bool(target.url),
         enabled=target.enabled,
     )
 
 
-@router.get(
-    "/notifications",
-    operation_id="listNotifications",
-    response_model=list[NotificationContract],
-)
-async def list_notifications(
-    db: DatabaseManager = Depends(get_db),
-) -> list[NotificationContract]:
-    async with db.session() as session:
-        targets = (
-            await session.execute(
-                select(NotificationTarget).order_by(NotificationTarget.id)
-            )
-        ).scalars().all()
-        return [notification_contract(target) for target in targets]
+def require_valid_url(url: str | None) -> str:
+    if not url or not apprise.Apprise().add(url):
+        raise HTTPException(422, "Invalid Apprise notification URL")
+    return url
 
 
-@router.post(
-    "/notifications",
-    operation_id="createNotification",
-    response_model=NotificationContract,
-    status_code=201,
-)
+@router.get("/notifications")
+async def list_notifications(services: ServicesDep) -> list[NotificationInfo]:
+    async with services.db.session() as session:
+        targets = (await session.scalars(
+            select(NotificationTarget).order_by(NotificationTarget.name)
+        )).all()
+    return [to_info(target) for target in targets]
+
+
+@router.post("/notifications")
 async def create_notification(
-    payload: NotificationCreate,
-    db: DatabaseManager = Depends(get_db),
-) -> NotificationContract:
-    url = validate_apprise_url(payload.url)
-    async with db.session() as session:
-        target = NotificationTarget(
-            name=payload.name.strip(),
-            url=url,
-            enabled=payload.enabled,
-        )
+    notification_input: NotificationInput, services: ServicesDep
+) -> NotificationInfo:
+    target = NotificationTarget(
+        name=notification_input.name,
+        url=require_valid_url(notification_input.url),
+        enabled=notification_input.enabled,
+    )
+    async with services.db.session() as session:
         session.add(target)
         await session.commit()
-        await session.refresh(target)
-        return notification_contract(target)
+    return to_info(target)
 
 
-@router.patch(
-    "/notifications/{target_id}",
-    operation_id="updateNotification",
-    response_model=NotificationContract,
-)
+@router.put("/notifications/{target_id}")
 async def update_notification(
-    target_id: int,
-    payload: NotificationUpdate,
-    db: DatabaseManager = Depends(get_db),
-) -> NotificationContract:
-    async with db.session() as session:
+    target_id: int, notification_input: NotificationInput, services: ServicesDep
+) -> NotificationInfo:
+    async with services.db.session() as session:
         target = await session.get(NotificationTarget, target_id)
         if target is None:
-            raise HTTPException(
-                status_code=404, detail="Notification target not found"
-            )
-        if payload.name is not None:
-            target.name = payload.name.strip()
-        if payload.url is not None and payload.url.strip():
-            target.url = validate_apprise_url(payload.url)
-        if payload.enabled is not None:
-            target.enabled = payload.enabled
+            raise HTTPException(404, "Notification target not found")
+        target.name = notification_input.name
+        target.enabled = notification_input.enabled
+        if notification_input.url:
+            target.url = require_valid_url(notification_input.url)
         await session.commit()
-        return notification_contract(target)
+    return to_info(target)
 
 
-@router.delete(
-    "/notifications/{target_id}",
-    operation_id="deleteNotification",
-    status_code=204,
-)
-async def delete_notification(
-    target_id: int,
-    db: DatabaseManager = Depends(get_db),
-) -> Response:
-    async with db.session() as session:
+@router.delete("/notifications/{target_id}", status_code=204)
+async def delete_notification(target_id: int, services: ServicesDep) -> None:
+    async with services.db.session() as session:
         target = await session.get(NotificationTarget, target_id)
         if target is None:
-            raise HTTPException(
-                status_code=404, detail="Notification target not found"
-            )
+            raise HTTPException(404, "Notification target not found")
         await session.delete(target)
         await session.commit()
-    return Response(status_code=204)
 
 
-@router.post(
-    "/notifications/{target_id}/test",
-    operation_id="testNotification",
-    response_model=NotificationTestResult,
-)
-async def test_notification(
-    target_id: int,
-    db: DatabaseManager = Depends(get_db),
-    notifications: NotificationService = Depends(get_notifications),
-) -> NotificationTestResult:
-    async with db.session() as session:
+@router.post("/notifications/{target_id}/test")
+async def test_notification(target_id: int, services: ServicesDep) -> NotificationTestResult:
+    async with services.db.session() as session:
         target = await session.get(NotificationTarget, target_id)
-        if target is None:
-            raise HTTPException(
-                status_code=404, detail="Notification target not found"
-            )
-        url = target.url
-    ok, message = await notifications.test_target(url)
+    if target is None:
+        raise HTTPException(404, "Notification target not found")
+    ok, message = await services.notifications.test_target(target.url)
     return NotificationTestResult(ok=ok, message=message)

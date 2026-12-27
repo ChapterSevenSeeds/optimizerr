@@ -1,371 +1,185 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  Group,
-  Progress,
-  SimpleGrid,
-  Stack,
-  Text,
-  Title,
-} from "@mantine/core";
-import { api, type JobContract, type WorkerContract } from "../api/client";
-import { getErrorMessage } from "../errors";
-import { formatBytes, formatDateTime, formatDuration, formatLimit, formatProgress } from "../format";
+import { useState } from "react";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { Alert, Badge, Button, Card, Group, Progress, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
+import { api, type MediaFileInfo, type WorkerInfo } from "../api/client";
+import ErrorAlert from "../components/ErrorAlert";
+import WorkerStatus from "../components/WorkerStatus";
+import { fileName, formatDuration } from "../format";
 
-const ACTIVE_STATES = new Set<string>(["uploading", "transcoding", "downloading"]);
+const REFRESH_MS = 2000;
+const SETUP_REFRESH_MS = 10_000;
 
-const STATE_LABELS: Record<JobContract["state"], string> = {
-  pending: "Pending",
-  blocked: "Blocked",
-  skipped: "Skipped",
-  cancelled: "Cancelled",
-  queued: "Queued",
-  uploading: "Uploading to worker",
-  transcoding: "Transcoding",
-  downloading: "Downloading result",
-  finished: "Finished",
-  failed: "Failed",
-};
+export default function DashboardPage() {
+  const workers = useQuery({
+    queryKey: ["workers"],
+    queryFn: async () => (await api.listWorkers()).data,
+    refetchInterval: REFRESH_MS,
+  });
 
-const STATE_COLORS: Record<JobContract["state"], string> = {
-  pending: "gray",
-  blocked: "orange",
-  skipped: "gray",
-  cancelled: "gray",
-  queued: "gray",
-  uploading: "blue",
-  transcoding: "grape",
-  downloading: "teal",
-  finished: "green",
-  failed: "red",
-};
-
-export function StateBadge({ state }: { state: JobContract["state"] }) {
   return (
-    <Badge variant="light" color={STATE_COLORS[state]}>
-      {STATE_LABELS[state]}
-    </Badge>
+    <Stack>
+      <SetupProblems hasNoWorkers={workers.data?.length === 0} />
+      <ErrorAlert error={workers.error} />
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+        {workers.data?.map((worker) => <WorkerCard key={worker.id} worker={worker} />)}
+      </SimpleGrid>
+      <SimpleGrid cols={{ base: 1, lg: 3 }}>
+        <FileColumn
+          title="Queued"
+          status="queued"
+          action={{ label: "Mark as finished", run: api.finishFile }}
+        />
+        <FileColumn title="Finished" status="finished" />
+        <FileColumn title="Errored" status="errored" action={{ label: "Retry", run: api.retryFile }} />
+      </SimpleGrid>
+    </Stack>
   );
 }
 
-function ActiveJobCard({ job }: { job: JobContract }) {
-  const percent = job.progress?.percent ?? 0;
+function SetupProblems({ hasNoWorkers }: { hasNoWorkers: boolean }) {
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: async () => (await api.getSettings()).data,
+    refetchInterval: SETUP_REFRESH_MS,
+  });
+  const libraries = useQuery({
+    queryKey: ["libraries"],
+    queryFn: async () => (await api.listLibraries()).data,
+    refetchInterval: SETUP_REFRESH_MS,
+  });
+
+  const problems: string[] = [];
+  if (hasNoWorkers) {
+    problems.push("No workers yet. Add one on the Workers tab.");
+  }
+  if (libraries.data?.length === 0) {
+    problems.push("No libraries yet. Add one on the Settings tab.");
+  }
+  for (const library of libraries.data ?? []) {
+    if (!library.available) {
+      problems.push(`Library ${library.name} is missing or empty: ${library.path}`);
+    }
+  }
+  if (settings.data && !settings.data.output_dir_available) {
+    problems.push(`The output directory is missing: ${settings.data.output_dir}`);
+  }
+  if (problems.length === 0) {
+    return null;
+  }
   return (
-    <Card withBorder shadow="sm" radius="md" padding="md" data-testid={`active-job-${job.id}`}>
-      <Group justify="space-between" mb="xs" align="flex-start">
-        <Text fw={600} style={{ overflowWrap: "anywhere" }} aria-label={`Active job ${job.display_name}`}>
-          {job.display_name}
+    <Alert color="orange" title="Setup needed">
+      {problems.map((problem) => (
+        <Text key={problem} size="sm">
+          {problem}
         </Text>
-        <StateBadge state={job.state} />
-      </Group>
-      <Stack gap={4}>
-        <Text size="xs" c="dimmed" className="mono">
-          {job.source_path}
+      ))}
+    </Alert>
+  );
+}
+
+function WorkerCard({ worker }: { worker: WorkerInfo }) {
+  const { job } = worker;
+  return (
+    <Card withBorder data-testid={`worker-${worker.id}`}>
+      <WorkerStatus worker={worker} />
+      {job ? (
+        <Stack gap={4} mt="sm">
+          <Text fw={600} size="sm" title={job.path}>
+            {fileName(job.path)}
+          </Text>
+          <Text size="sm">
+            {job.step} · {Math.floor(job.progress * 100)}%
+            {job.eta_seconds !== null && ` · ${formatDuration(job.eta_seconds)} left`}
+          </Text>
+          <Progress value={job.progress * 100} size="lg" />
+        </Stack>
+      ) : (
+        <Text size="sm" mt="sm">
+          Idle
         </Text>
-        <Text size="sm">Worker: {job.worker_name ?? "—"}</Text>
-        <Text size="sm">{formatProgress(job.progress)}</Text>
-        <Text size="sm" c="dimmed">
-          ETA: {formatDuration(job.progress?.eta_seconds)} · Try {job.processing_tries}
-        </Text>
-        <Progress value={percent} mt="xs" size="lg" radius="xl" />
-      </Stack>
+      )}
     </Card>
   );
 }
 
-function JobListItem({ job, onRetry, retrying }: { job: JobContract; onRetry: (id: number) => void; retrying: boolean }) {
-  return (
-    <Card withBorder radius="sm" padding="xs" mb="xs">
-      <Stack gap={4}>
-        <Group justify="space-between" align="baseline">
-          <Text fw={600} size="sm" style={{ overflowWrap: "anywhere" }}>
-            {job.display_name}
-          </Text>
-          <StateBadge state={job.state} />
-        </Group>
-        <Text size="xs" c="dimmed" className="mono">
-          {job.source_path}
-        </Text>
-        <Group justify="space-between">
-          <Text size="xs" c="dimmed">
-            Worker: {job.worker_name ?? "—"} · Tries: {job.processing_tries}
-          </Text>
-          {job.state === "failed" ? (
-            <Button size="xs" variant="light" onClick={() => onRetry(job.id)} loading={retrying}>
-              Retry
-            </Button>
-          ) : null}
-        </Group>
-        {job.error_string ? (
-          <Text
-            size="xs"
-            c={job.state === "failed" || job.state === "blocked" ? "red" : "orange"}
-            style={{ overflowWrap: "anywhere" }}
-          >
-            {job.error_string}
-          </Text>
-        ) : null}
-      </Stack>
-    </Card>
-  );
-}
-
-function JobColumn({
-  title,
-  jobs,
-  emptyText,
-  total,
-  truncatedText,
-  onRetry,
-  retryingId,
-}: {
+interface FileColumnProps {
   title: string;
-  jobs: JobContract[];
-  emptyText: string;
-  total?: number;
-  truncatedText?: string;
-  onRetry?: (id: number) => void;
-  retryingId?: number | null;
-}) {
+  status: "queued" | "finished" | "errored";
+  action?: { label: string; run: (fileId: number) => Promise<unknown> };
+}
+
+function FileColumn({ title, status, action }: FileColumnProps) {
+  const [search, setSearch] = useState("");
+  const files = useQuery({
+    queryKey: ["files", status, search],
+    queryFn: async () => (await api.listFiles({ status, search })).data,
+    refetchInterval: REFRESH_MS,
+    placeholderData: keepPreviousData,
+  });
+  const runAction = useMutation({ mutationFn: async (fileId: number) => action?.run(fileId) });
+
+  const shown = files.data?.files ?? [];
+  const total = files.data?.total ?? 0;
   return (
-    <Card
-      withBorder
-      shadow="sm"
-      radius="md"
-      padding="md"
-      style={{ display: "flex", flexDirection: "column", minHeight: 0 }}
-      data-testid={`job-column-${title.toLowerCase()}`}
-    >
+    <Card withBorder data-testid={`column-${status}`}>
       <Group gap="xs" mb="sm">
         <Title order={3} size="h4">
           {title}
         </Title>
-        <Badge variant="light">{total ?? jobs.length}</Badge>
+        <Badge variant="light">{total}</Badge>
       </Group>
-      <div className="list-scroll" style={{ flex: 1 }}>
-        {jobs.length === 0 ? (
-          <Text c="dimmed" size="sm">
-            {emptyText}
-          </Text>
-        ) : (
-          <>
-            {total !== undefined && total > jobs.length ? (
-              <Text size="xs" c="dimmed" mb="xs">
-                {truncatedText ?? `Showing the ${jobs.length} most recent of ${total}.`}
-              </Text>
-            ) : null}
-            {jobs.map((job) => (
-              <JobListItem
-                key={job.id}
-                job={job}
-                onRetry={onRetry ?? (() => undefined)}
-                retrying={retryingId === job.id}
-              />
-            ))}
-          </>
-        )}
-      </div>
+      <TextInput
+        aria-label={`Filter ${title.toLowerCase()} files`}
+        placeholder="Filter by name or folder"
+        value={search}
+        onChange={(event) => setSearch(event.currentTarget.value)}
+        mb="sm"
+      />
+      <ErrorAlert error={files.error ?? runAction.error} />
+      <Stack gap="xs" className="file-list">
+        {shown.map((file) => (
+          <FileRow key={file.id} file={file}>
+            {action && (
+              <Button
+                size="xs"
+                variant="light"
+                onClick={() => runAction.mutate(file.id)}
+                loading={runAction.isPending && runAction.variables === file.id}
+              >
+                {action.label}
+              </Button>
+            )}
+          </FileRow>
+        ))}
+      </Stack>
+      {total > shown.length && (
+        <Text size="xs" c="dimmed" mt="xs">
+          Showing {shown.length} of {total}. Use the filter to find the rest.
+        </Text>
+      )}
     </Card>
   );
 }
 
-function WorkerSummary({ worker }: { worker: WorkerContract }) {
+function FileRow({ file, children }: { file: MediaFileInfo; children: React.ReactNode }) {
   return (
-    <Card withBorder radius="sm" padding="xs">
-      <Group justify="space-between" mb={4}>
-        <Text fw={600} size="sm">
-          {worker.name}
-        </Text>
-        <Group gap={4}>
-          {!worker.enabled ? (
-            <Badge size="xs" variant="light" color="gray">
-              Disabled
-            </Badge>
-          ) : null}
-          <Badge size="xs" variant="light" color={worker.online ? "green" : "red"}>
-            {worker.online ? "Online" : "Offline"}
-          </Badge>
-        </Group>
+    <Card withBorder padding="xs" style={{ flexShrink: 0 }}>
+      <Group justify="space-between" wrap="nowrap">
+        <div>
+          <Text fw={600} size="sm">
+            {fileName(file.path)}
+          </Text>
+          <Text size="xs" c="dimmed" className="path">
+            {file.path}
+          </Text>
+        </div>
+        <div style={{ flexShrink: 0 }}>{children}</div>
       </Group>
-      <Text size="xs" c="dimmed" className="mono">
-        {worker.url}
-      </Text>
-      <Text size="xs" c="dimmed">
-        Free disk: {formatBytes(worker.free_disk_bytes)} · Current job:{" "}
-        {worker.current_job_id !== null ? `#${worker.current_job_id}` : "idle"}
-      </Text>
-      {worker.last_error ? (
+      {file.error && (
         <Text size="xs" c="red" style={{ overflowWrap: "anywhere" }}>
-          {worker.last_error}
+          {file.error}
         </Text>
-      ) : null}
+      )}
     </Card>
-  );
-}
-
-export default function DashboardPage() {
-  const queryClient = useQueryClient();
-  const statsQuery = useQuery({
-    queryKey: ["stats"],
-    queryFn: async () => (await api.api.getStats({ cache: "no-store" })).data,
-    refetchInterval: 2000,
-  });
-
-  const librariesQuery = useQuery({
-    queryKey: ["libraries"],
-    queryFn: async () => (await api.api.listLibraries({ cache: "no-store" })).data,
-    refetchInterval: 5000,
-  });
-  const outputQuery = useQuery({
-    queryKey: ["output-directory"],
-    queryFn: async () => (await api.api.getOutputDirectory({ cache: "no-store" })).data,
-    refetchInterval: 5000,
-  });
-
-  const retryMutation = useMutation({
-    mutationFn: async (jobId: number) => {
-      await api.api.retryJob(jobId);
-    },
-    onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["stats"] });
-    },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["stats"] });
-    },
-  });
-
-  const stats = statsQuery.data;
-  if (statsQuery.isError && !stats) {
-    return (
-      <Alert color="red" title="Unable to load stats">
-        {getErrorMessage(statsQuery.error)}
-      </Alert>
-    );
-  }
-  if (!stats) {
-    return <Text c="dimmed">Connecting…</Text>;
-  }
-
-  const libraries = librariesQuery.data;
-  const outputDir = outputQuery.data;
-  const setupIssues: string[] = [];
-  if (libraries !== undefined && libraries.length === 0) {
-    setupIssues.push("No libraries are configured. Add one on the Settings tab.");
-  }
-  if (outputDir !== undefined && !outputDir.configured) {
-    setupIssues.push("No output directory is configured. Set one on the Settings tab.");
-  }
-  const unavailableLibraries = (libraries ?? []).filter((library) => !library.available);
-  if (unavailableLibraries.length > 0) {
-    setupIssues.push(
-      `Unavailable libraries: ${unavailableLibraries.map((library) => library.name).join(", ")}.`,
-    );
-  }
-  if (outputDir?.configured && !outputDir.available) {
-    setupIssues.push(`Output directory is unavailable: ${outputDir.path ?? ""}`);
-  }
-
-  const activeJobs = stats.jobs.filter((job) => ACTIVE_STATES.has(job.state));
-  // Pending jobs are settling or waiting for their probe; show them as queued.
-  const queuedJobs = stats.jobs.filter((job) => job.state === "queued" || job.state === "pending");
-  const finishedJobs = stats.jobs.filter((job) => job.state === "finished");
-  // Blocked jobs are not failures, but the user needs to see why they wait.
-  const failedJobs = stats.jobs.filter((job) => job.state === "failed" || job.state === "blocked");
-
-  return (
-    <Stack gap="md">
-      <Group justify="space-between" align="baseline">
-        <Group gap="sm" align="baseline">
-          <Title order={2}>Dashboard</Title>
-          <Badge variant="light" color="blue" data-testid="transfer-limit-badge">
-            Transfer limit: {formatLimit(stats.transfer_limit_kbps)}
-          </Badge>
-        </Group>
-        <Text size="sm" c="dimmed">
-          Updated {formatDateTime(stats.generated_at)}
-        </Text>
-      </Group>
-      {statsQuery.isError ? (
-        <Alert color="red" title="Stats refresh failed">
-          {getErrorMessage(statsQuery.error)}
-        </Alert>
-      ) : null}
-      {retryMutation.isError ? (
-        <Alert color="red" title="Retry failed">
-          {getErrorMessage(retryMutation.error)}
-        </Alert>
-      ) : null}
-      {setupIssues.length > 0 ? (
-        <Alert color="orange" title="Setup needed" data-testid="setup-banner">
-          {setupIssues.map((issue) => (
-            <Text key={issue} size="sm">
-              {issue}
-            </Text>
-          ))}
-        </Alert>
-      ) : null}
-
-      <Card withBorder shadow="sm" radius="md" padding="md">
-        <Title order={3} size="h4" mb="sm">
-          Active jobs
-        </Title>
-        {activeJobs.length === 0 ? (
-          <Text c="dimmed" size="sm">
-            No job is currently processing.
-          </Text>
-        ) : (
-          <div className="job-grid">
-            {activeJobs.map((job) => (
-              <ActiveJobCard key={job.id} job={job} />
-            ))}
-          </div>
-        )}
-      </Card>
-
-      <Card withBorder shadow="sm" radius="md" padding="md">
-        <Title order={3} size="h4" mb="sm">
-          Workers
-        </Title>
-        {stats.workers.length === 0 ? (
-          <Text c="dimmed" size="sm">
-            No workers configured. Add one on the Workers tab.
-          </Text>
-        ) : (
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="xs">
-            {stats.workers.map((worker) => (
-              <WorkerSummary key={worker.id} worker={worker} />
-            ))}
-          </SimpleGrid>
-        )}
-      </Card>
-
-      <SimpleGrid cols={{ base: 1, lg: 3 }} spacing="md">
-        <JobColumn
-          title="Queued"
-          jobs={queuedJobs}
-          total={stats.total_queued_jobs ?? queuedJobs.length}
-          truncatedText={`Showing the next ${queuedJobs.length} of ${stats.total_queued_jobs ?? queuedJobs.length}.`}
-          emptyText="Queue is empty."
-        />
-        <JobColumn
-          title="Finished"
-          jobs={finishedJobs}
-          total={stats.total_finished_jobs}
-          emptyText="No finished jobs."
-        />
-        <JobColumn
-          title="Errored"
-          jobs={failedJobs}
-          total={stats.total_errored_jobs ?? failedJobs.length}
-          truncatedText={`Showing ${failedJobs.length} of ${stats.total_errored_jobs ?? failedJobs.length}.`}
-          emptyText="No errored jobs."
-          onRetry={(id) => retryMutation.mutate(id)}
-          retryingId={retryMutation.isPending ? retryMutation.variables : null}
-        />
-      </SimpleGrid>
-    </Stack>
   );
 }

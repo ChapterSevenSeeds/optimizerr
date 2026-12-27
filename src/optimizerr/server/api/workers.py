@@ -1,174 +1,108 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 
-from optimizerr import PROTOCOL_VERSION
-from optimizerr.db import DatabaseManager
-from optimizerr.db.models import Worker
-from optimizerr.server.dependencies import get_db, get_orchestrator
-from optimizerr.server.orchestrator import Orchestrator
-from optimizerr.server.worker_client import WorkerClientError
-from optimizerr.shared.models import (
-    WorkerContract,
-    WorkerCreate,
-    WorkerTestResult,
-    WorkerUpdate,
-)
+from optimizerr.db import Worker
+from optimizerr.server.services import Services, ServicesDep
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 
 
-def validate_worker_url(url: str) -> str:
-    normalized = url.strip().rstrip("/")
-    if not (normalized.startswith("http://") or normalized.startswith("https://")):
-        raise HTTPException(
-            status_code=422, detail="Worker URL must start with http:// or https://"
+class WorkerInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    url: str = Field(pattern=r"^https?://[^/\s]+")
+    # Omit it to keep the current key when updating.
+    api_key: str | None = None
+    enabled: bool = True
+
+
+class WorkerJobInfo(BaseModel):
+    path: str
+    step: str
+    progress: float
+    eta_seconds: float | None
+
+
+class WorkerInfo(BaseModel):
+    id: int
+    name: str
+    url: str
+    enabled: bool
+    online: bool
+    error: str | None
+    encoder: str | None
+    free_disk_bytes: int | None
+    job: WorkerJobInfo | None
+
+
+def to_info(worker: Worker, services: Services) -> WorkerInfo:
+    connection = services.pool.connections.get(worker.id)
+    status = connection.status if connection else None
+    flow = services.pool.flows.get(worker.id)
+    return WorkerInfo(
+        id=worker.id,
+        name=worker.name,
+        url=worker.url,
+        enabled=worker.enabled,
+        online=connection is not None and connection.online,
+        error=connection.error if connection else None,
+        encoder=status.encoder if status else None,
+        free_disk_bytes=status.free_disk_bytes if status else None,
+        job=WorkerJobInfo(
+            path=str(flow.file.source),
+            step=flow.step,
+            progress=flow.progress,
+            eta_seconds=flow.eta_seconds,
         )
-    return normalized
+        if flow
+        else None,
+    )
 
 
-@router.get(
-    "/workers",
-    operation_id="listWorkers",
-    response_model=list[WorkerContract],
-)
-async def list_workers(
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> list[WorkerContract]:
-    return [
-        orchestrator.worker_contract(runtime)
-        for runtime in orchestrator.workers.values()
-    ]
+@router.get("/workers")
+async def list_workers(services: ServicesDep) -> list[WorkerInfo]:
+    async with services.db.session() as session:
+        workers = (await session.scalars(select(Worker).order_by(Worker.name))).all()
+    return [to_info(worker, services) for worker in workers]
 
 
-@router.post(
-    "/workers",
-    operation_id="createWorker",
-    response_model=WorkerContract,
-    status_code=201,
-)
-async def create_worker(
-    payload: WorkerCreate,
-    db: DatabaseManager = Depends(get_db),
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> WorkerContract:
-    url = validate_worker_url(payload.url)
-    async with db.session() as session:
-        worker = Worker(
-            name=payload.name.strip(),
-            url=url,
-            api_key=payload.api_key.strip(),
-            enabled=payload.enabled,
-        )
+@router.post("/workers")
+async def create_worker(worker_input: WorkerInput, services: ServicesDep) -> WorkerInfo:
+    if not worker_input.api_key:
+        raise HTTPException(422, "An API key is required")
+    worker = Worker(**worker_input.model_dump())
+    async with services.db.session() as session:
         session.add(worker)
         await session.commit()
-        worker_id = worker.id
-    await orchestrator.sync_workers_from_db()
-    runtime = orchestrator.workers[worker_id]
-    return orchestrator.worker_contract(runtime)
+    await services.pool.connect(worker)
+    return to_info(worker, services)
 
 
-@router.patch(
-    "/workers/{worker_id}",
-    operation_id="updateWorker",
-    response_model=WorkerContract,
-)
+@router.put("/workers/{worker_id}")
 async def update_worker(
-    worker_id: int,
-    payload: WorkerUpdate,
-    db: DatabaseManager = Depends(get_db),
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> WorkerContract:
-    async with db.session() as session:
+    worker_id: int, worker_input: WorkerInput, services: ServicesDep
+) -> WorkerInfo:
+    async with services.db.session() as session:
         worker = await session.get(Worker, worker_id)
         if worker is None:
-            raise HTTPException(status_code=404, detail="Worker not found")
-        new_url = (
-            validate_worker_url(payload.url) if payload.url is not None else worker.url
-        )
-        new_key = (
-            payload.api_key.strip()
-            if payload.api_key is not None and payload.api_key.strip()
-            else worker.api_key
-        )
-        connection_changed = new_url != worker.url or new_key != worker.api_key
-        if connection_changed:
-            # Release active work through the old connection first.
-            await orchestrator.jobs.release_worker_attempts(
-                worker_id, f"Worker {worker.name} connection settings changed"
-            )
-        if payload.name is not None:
-            worker.name = payload.name.strip()
-        if payload.url is not None:
-            worker.url = new_url
-        if payload.api_key is not None and payload.api_key.strip():
-            worker.api_key = new_key
-        if payload.enabled is not None:
-            worker.enabled = payload.enabled
+            raise HTTPException(404, "Worker not found")
+        worker.name = worker_input.name
+        worker.url = worker_input.url
+        worker.api_key = worker_input.api_key or worker.api_key
+        worker.enabled = worker_input.enabled
         await session.commit()
-    await orchestrator.sync_workers_from_db()
-    runtime = orchestrator.workers.get(worker_id)
-    if runtime is None:
-        raise HTTPException(status_code=404, detail="Worker not found")
-    return orchestrator.worker_contract(runtime)
+    await services.pool.connect(worker)
+    return to_info(worker, services)
 
 
-@router.delete(
-    "/workers/{worker_id}",
-    operation_id="deleteWorker",
-    status_code=204,
-)
-async def delete_worker(
-    worker_id: int,
-    db: DatabaseManager = Depends(get_db),
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> Response:
-    async with db.session() as session:
+@router.delete("/workers/{worker_id}", status_code=204)
+async def delete_worker(worker_id: int, services: ServicesDep) -> None:
+    async with services.db.session() as session:
         worker = await session.get(Worker, worker_id)
         if worker is None:
-            raise HTTPException(status_code=404, detail="Worker not found")
-    await orchestrator.detach_worker(worker_id)
-    async with db.session() as session:
-        worker = await session.get(Worker, worker_id)
-        if worker is not None:
-            await session.delete(worker)
-            await session.commit()
-    await orchestrator.sync_workers_from_db()
-    return Response(status_code=204)
-
-
-@router.post(
-    "/workers/{worker_id}/test",
-    operation_id="testWorker",
-    response_model=WorkerTestResult,
-)
-async def test_worker(
-    worker_id: int,
-    db: DatabaseManager = Depends(get_db),
-    orchestrator: Orchestrator = Depends(get_orchestrator),
-) -> WorkerTestResult:
-    async with db.session() as session:
-        worker = await session.get(Worker, worker_id)
-        if worker is None:
-            raise HTTPException(status_code=404, detail="Worker not found")
-        url, api_key = worker.url, worker.api_key
-    try:
-        status = await orchestrator.client.get_status(url, api_key, timeout=3.0)
-    except WorkerClientError as exc:
-        return WorkerTestResult(ok=False, message=str(exc))
-    if status.protocol_version != PROTOCOL_VERSION:
-        return WorkerTestResult(
-            ok=False,
-            message=(
-                f"Incompatible worker protocol {status.protocol_version}; "
-                f"server expects {PROTOCOL_VERSION}"
-            ),
-            version=status.version,
-            free_disk_bytes=status.free_disk_bytes,
-        )
-    return WorkerTestResult(
-        ok=True,
-        message=f"Connected to {status.worker_name} (version {status.version})",
-        version=status.version,
-        free_disk_bytes=status.free_disk_bytes,
-    )
+            raise HTTPException(404, "Worker not found")
+        await session.delete(worker)
+        await session.commit()
+    await services.pool.disconnect(worker_id)

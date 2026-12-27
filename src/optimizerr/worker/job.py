@@ -1,125 +1,67 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import os
-import re
-import time
-from dataclasses import dataclass
+import logging
+import shutil
+import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 
-from optimizerr.shared.models import ProgressContract, WorkerJobSpec, WorkerJobState, WorkerJobStatus
+from optimizerr.protocol import WorkerJob
+from optimizerr.worker.ffmpeg import Encoder, transcode
 
-ATTEMPT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-MIN_FREE_MARGIN_BYTES = 64 * 1024 * 1024
-
-
-class WorkerHttpError(Exception):
-    def __init__(
-        self,
-        status_code: int,
-        detail: str,
-        *,
-        received_bytes: int | None = None,
-        code: str | None = None,
-    ) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
-        self.received_bytes = received_bytes
-        self.code = code
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
-@dataclass
-class WorkerJobRuntime:
-    attempt_id: str
-    spec: WorkerJobSpec
-    directory: Path
-    state: WorkerJobState = "receiving"
-    progress: ProgressContract | None = None
-    received_bytes: int = 0
-    result_size_bytes: int | None = None
-    error_string: str | None = None
-    task: asyncio.Task[None] | None = None
-    process: asyncio.subprocess.Process | None = None
-    shutting_down: bool = False
+class Job:
+    """The one file a worker is working on, in its own temporary directory."""
 
-    @property
-    def source_path(self) -> Path:
-        return self.directory / "source.bin"
+    def __init__(self, jobs_dir: Path, encoder: Encoder) -> None:
+        self.directory = Path(tempfile.mkdtemp(dir=jobs_dir))
+        self.source = self.directory / "source"
+        self.source.touch()
+        self.result = self.directory / "result.mp4"
+        self.encoder = encoder
+        self.state: Literal["receiving", "transcoding", "finished", "failed"] = "receiving"
+        self.progress = 0.0
+        self.error: str | None = None
+        self._task: asyncio.Task[None] | None = None
 
-    @property
-    def result_path(self) -> Path:
-        return self.directory / "result.mp4"
-
-    @property
-    def result_temp_path(self) -> Path:
-        return self.directory / "result.transcoding"
-
-    @property
-    def manifest_path(self) -> Path:
-        return self.directory / "manifest.json"
-
-    def to_status(self) -> WorkerJobStatus:
-        return WorkerJobStatus(
-            attempt_id=self.attempt_id,
+    def to_contract(self) -> WorkerJob:
+        return WorkerJob(
             state=self.state,
+            received_bytes=self.source.stat().st_size,
+            result_bytes=self.result.stat().st_size if self.state == "finished" else 0,
             progress=self.progress,
-            received_bytes=self.received_bytes,
-            result_size_bytes=self.result_size_bytes,
-            error_string=self.error_string,
+            error=self.error,
         )
 
-    def write_manifest(self) -> None:
-        payload = {
-            "attempt_id": self.attempt_id,
-            "spec": self.spec.model_dump(),
-            "state": self.state,
-            "received_bytes": self.received_bytes,
-            "result_size_bytes": self.result_size_bytes,
-            "error_string": self.error_string,
-            "updated_at": time.time(),
-        }
-        temp = self.manifest_path.with_suffix(".json.tmp")
-        with temp.open("w", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2))
-            handle.flush()
-            os.fsync(handle.fileno())
-        temp.replace(self.manifest_path)
+    async def receive(self, offset: int, chunks: AsyncIterator[bytes]) -> None:
+        with self.source.open("r+b") as file:
+            file.seek(offset)
+            async for chunk in chunks:
+                await asyncio.to_thread(file.write, chunk)
 
-    def append_source_chunk(self, offset: int, data: bytes) -> None:
-        exists = self.source_path.exists()
-        if not exists and offset != 0:
-            raise FileNotFoundError(self.source_path)
-        mode = "r+b" if exists else "w+b"
-        with self.source_path.open(mode) as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            if offset > size:
-                raise OSError(f"Source offset {offset} is beyond written size {size}")
-            handle.seek(offset)
-            handle.truncate(offset)
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+    def start_transcode(self) -> None:
+        if self._task is None:
+            self.state = "transcoding"
+            self._task = asyncio.create_task(self._transcode())
 
+    async def _transcode(self) -> None:
+        try:
+            await transcode(self.source, self.result, self.encoder, self._report)
+            self.state = "finished"
+        except Exception as exc:
+            log.error(f"Transcode failed: {exc}")
+            self.error = str(exc)
+            self.state = "failed"
 
-def fsync_path(path: Path) -> None:
-    with path.open("r+b") as handle:
-        handle.flush()
-        os.fsync(handle.fileno())
+    def _report(self, progress: float) -> None:
+        self.progress = progress
 
-
-def load_job_manifest(directory: Path) -> WorkerJobRuntime:
-    data = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    spec = WorkerJobSpec.model_validate(data["spec"])
-    received = data.get("received_bytes", 0)
-    return WorkerJobRuntime(
-        attempt_id=str(data["attempt_id"]),
-        spec=spec,
-        directory=directory,
-        state=data.get("state", "receiving"),
-        received_bytes=int(received) if isinstance(received, int) else 0,
-        error_string=data.get("error_string"),
-        result_size_bytes=data.get("result_size_bytes"),
-    )
+    async def discard(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.wait([self._task])
+        await asyncio.to_thread(shutil.rmtree, self.directory, ignore_errors=True)

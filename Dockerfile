@@ -28,6 +28,11 @@ RUN npm run generate-api:from-file && npm run build
 
 FROM backend AS worker
 
+# Drivers for hardware encoding on Intel and AMD GPUs.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends va-driver-all \
+    && rm -rf /var/lib/apt/lists/*
+
 EXPOSE 8081
 CMD ["python", "-u", "src/main.py", "worker"]
 

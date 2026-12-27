@@ -1,20 +1,16 @@
+import { MutationCache, QueryClient } from "@tanstack/react-query";
 import { OptimizerrApi } from "./Api";
 
-export const api = new OptimizerrApi();
+// Without a format, error details of endpoints that return nothing are not parsed.
+export const { api } = new OptimizerrApi({ baseApiParams: { format: "json" } });
 
-export type {
-  JobContract,
-  LibraryContract,
-  NotificationContract,
-  NotificationCreate,
-  NotificationTestResult,
-  NotificationUpdate,
-  OutputDirectoryContract,
-  ProgressContract,
-  SettingsContract,
-  StatsResponseContract,
-  WorkerContract,
-  WorkerCreate,
-  WorkerTestResult,
-  WorkerUpdate,
-} from "./Api";
+export type { LibraryInfo, MediaFileInfo, NotificationInfo, WorkerInfo } from "./Api";
+
+export function createQueryClient(): QueryClient {
+  const queryClient: QueryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    // Any change can affect any page, so simply reload what is on screen.
+    mutationCache: new MutationCache({ onSettled: () => queryClient.invalidateQueries() }),
+  });
+  return queryClient;
+}

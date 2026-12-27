@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from optimizerr.db import Library
+from optimizerr.server.services import ServicesDep
+
+router = APIRouter()
+
+# No characters that are invalid in a folder name, and no dot or space at either end.
+FOLDER_NAME = re.compile(r'[^<>:"/\\|?*.\s]([^<>:"/\\|?*]*[^<>:"/\\|?*.\s])?')
+
+
+class LibraryInput(BaseModel):
+    name: str
+    path: str
+
+
+class LibraryInfo(BaseModel):
+    id: int
+    name: str
+    path: str
+    available: bool
+
+
+async def to_info(library: Library) -> LibraryInfo:
+    return LibraryInfo(
+        id=library.id,
+        name=library.name,
+        path=library.path,
+        available=await asyncio.to_thread(library.is_available),
+    )
+
+
+@router.get("/libraries")
+async def list_libraries(services: ServicesDep) -> list[LibraryInfo]:
+    async with services.db.session() as session:
+        libraries = (await session.scalars(select(Library).order_by(Library.name))).all()
+    return [await to_info(library) for library in libraries]
+
+
+@router.post("/libraries")
+async def create_library(library_input: LibraryInput, services: ServicesDep) -> LibraryInfo:
+    if not FOLDER_NAME.fullmatch(library_input.name):
+        raise HTTPException(422, "The name is used for a folder in the output directory, but is not valid")
+    path = Path(library_input.path.strip())
+    if not path.is_absolute() or not path.is_dir():
+        raise HTTPException(422, "The path must be the full path of an existing directory")
+    library = Library(name=library_input.name, path=str(path))
+    async with services.db.session() as session:
+        session.add(library)
+        try:
+            await session.commit()
+        except IntegrityError:
+            raise HTTPException(409, "A library with this name or path already exists") from None
+    services.scanner.request_scan()
+    return await to_info(library)
+
+
+@router.delete("/libraries/{library_id}", status_code=204)
+async def delete_library(library_id: int, services: ServicesDep) -> None:
+    async with services.db.session() as session:
+        library = await session.get(Library, library_id)
+        if library is None:
+            raise HTTPException(404, "Library not found")
+        await session.delete(library)
+        await session.commit()
+    await services.pool.stop_flows(lambda file: file.library_id == library_id)
