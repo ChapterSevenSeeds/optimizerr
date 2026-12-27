@@ -279,6 +279,7 @@ class WorkerManager:
             except OSError as exc:
                 _raise_if_no_space(exc)
                 raise
+            previous_progress = rt.progress
             rt.received_bytes = offset + len(data)
             rt.progress = progress_contract(
                 "bytes", float(rt.received_bytes), float(rt.spec.source_size_bytes), None
@@ -293,6 +294,10 @@ class WorkerManager:
             try:
                 rt.write_manifest()
             except OSError as exc:
+                # Stay ready to receive this chunk again.
+                rt.received_bytes = offset
+                rt.state = "receiving"
+                rt.progress = previous_progress
                 _raise_if_no_space(exc)
                 raise
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
+from optimizerr import PROTOCOL_VERSION
 from optimizerr.db import DatabaseManager
 from optimizerr.db.models import Worker
 from optimizerr.server.dependencies import get_db, get_orchestrator
@@ -156,6 +157,16 @@ async def test_worker(
         status = await orchestrator.client.get_status(url, api_key, timeout=3.0)
     except WorkerClientError as exc:
         return WorkerTestResult(ok=False, message=str(exc))
+    if status.protocol_version != PROTOCOL_VERSION:
+        return WorkerTestResult(
+            ok=False,
+            message=(
+                f"Incompatible worker protocol {status.protocol_version}; "
+                f"server expects {PROTOCOL_VERSION}"
+            ),
+            version=status.version,
+            free_disk_bytes=status.free_disk_bytes,
+        )
     return WorkerTestResult(
         ok=True,
         message=f"Connected to {status.worker_name} (version {status.version})",

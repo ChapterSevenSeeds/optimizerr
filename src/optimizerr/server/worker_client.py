@@ -247,6 +247,10 @@ class WorkerClient:
                 async for piece in response.aiter_raw(chunk_size=TRANSFER_PIECE_SIZE):
                     if not piece:
                         continue
+                    if len(buffer) + len(piece) > length:
+                        raise WorkerClientError(
+                            f"Worker returned more than the requested {length} bytes"
+                        )
                     await limiter.acquire(len(piece))
                     buffer.extend(piece)
                     if on_progress is not None:

@@ -174,7 +174,6 @@ class JobManager:
         self._probe_tasks: set[asyncio.Task[None]] = set()
         self._runner_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
-        self._publishing: set[int] = set()
         self._probe_executor = ThreadPoolExecutor(
             max_workers=MAX_CONCURRENT_PROBES, thread_name_prefix="optimizerr-probe"
         )
@@ -848,8 +847,6 @@ class JobManager:
                 ).all()
                 now = now_epoch()
                 for job, media in rows:
-                    if job.id in self._publishing:
-                        continue
                     original_attempt = job.attempt_id
                     original_worker = job.worker_id
                     original_output = job.output_path
@@ -1726,7 +1723,6 @@ class JobManager:
         """
         action: str | None = None
         message: str | None = None
-        move_plan: tuple[Path, Path, bool, str] | None = None
         output_path = str(info.output_path)
         async with self.state.state_lock:
             async with self.db.session() as session:
@@ -1833,11 +1829,70 @@ class JobManager:
                                 action = "retry_publish"
                                 message = "Could not record publish intent"
                             else:
+                                # Publish while still holding state_lock, so an
+                                # output directory or library change cannot land
+                                # between the checks, the move and the commit.
                                 target = Path(job.output_path)
-                                output_path = job.output_path
-                                move_plan = (pending_path, target, owned, output_path)
-                                self._publishing.add(info.job_id)
-                                action = "move"
+                                publish_error: OSError | None = None
+                                try:
+                                    if owned:
+                                        await await_blocking(pending_path.replace, target)
+                                    else:
+                                        await await_blocking(
+                                            publish_no_overwrite,
+                                            pending_path,
+                                            target,
+                                            info.attempt_id,
+                                        )
+                                except FileExistsError:
+                                    conflict = "good output path already exists"
+                                except OSError as exc:
+                                    publish_error = exc
+                                if conflict is not None:
+                                    self._block_job(job, conflict, now)
+                                    log.error(
+                                        f"Skipping {info.source_path}: {conflict}: {job.output_path}"
+                                    )
+                                    await session.commit()
+                                    action = "dispose"
+                                elif publish_error is not None:
+                                    if not await asyncio.to_thread(
+                                        output_root_available, self.storage.output_dir
+                                    ):
+                                        log.error(
+                                            "Output directory is unavailable; postponing "
+                                            f"publication of {info.source_path}"
+                                        )
+                                        return WAIT
+                                    job.publish_size_bytes = None
+                                    await session.commit()
+                                    action = "retry_publish"
+                                    message = f"Could not publish result: {publish_error}"
+                                else:
+                                    job.state = "finished"
+                                    job.owns_output = True
+                                    job.publish_size_bytes = None
+                                    job.error_string = None
+                                    job.run_after_epoch = None
+                                    job.attempt_id = None
+                                    job.worker_id = (
+                                        info.worker_id
+                                        if info.worker_id in self.state.workers
+                                        else None
+                                    )
+                                    job.updated_at_epoch = now_epoch()
+                                    try:
+                                        await session.commit()
+                                    except Exception:
+                                        # Leave the publish intent and the
+                                        # worker's result for the next pass.
+                                        await session.rollback()
+                                        log.exception(
+                                            f"Published job {info.job_id} but could not record "
+                                            "completion; intent kept for recovery"
+                                        )
+                                        return DONE
+                                    action = "published"
         if action == "wait":
             return WAIT
         if action == "redownload":
@@ -1870,132 +1925,6 @@ class JobManager:
             )
             self.wake()
             return DONE
-        if action != "move" or move_plan is None:
-            return DONE
-        pending, target, owned, output_path = move_plan
-        conflict = None
-        publish_error: OSError | None = None
-        try:
-            try:
-                if owned:
-                    await await_blocking(pending.replace, target)
-                else:
-                    await await_blocking(
-                        publish_no_overwrite, pending, target, info.attempt_id
-                    )
-            except FileExistsError:
-                conflict = "good output path already exists"
-            except OutputConflict as exc:
-                conflict = str(exc)
-            except OSError as exc:
-                publish_error = exc
-        finally:
-            self._publishing.discard(info.job_id)
-        if conflict is not None:
-            async with self.state.state_lock:
-                async with self.db.session() as session:
-                    job = await session.get(Job, info.job_id)
-                    if (
-                        job is not None
-                        and job.attempt_id == info.attempt_id
-                        and job.state in ACTIVE_JOB_STATES
-                    ):
-                        job.publish_size_bytes = None
-                        self._block_job(job, conflict, now_epoch())
-                        log.error(
-                            f"Skipping {info.source_path}: {conflict}: {job.output_path}"
-                        )
-                        try:
-                            await session.commit()
-                        except Exception:
-                            await session.rollback()
-                            log.exception(f"Could not record conflict for job {info.job_id}")
-            await self._dispose_attempt(
-                info.attempt_id,
-                info.job_id,
-                worker_id=info.worker_id,
-                pending_path=pending,
-            )
-            self.wake()
-            return DONE
-        if publish_error is not None:
-            storage_ok = await asyncio.to_thread(
-                output_root_available, self.storage.output_dir
-            )
-            if not storage_ok:
-                log.error(
-                    f"Output directory is unavailable; postponing publication of {info.source_path}"
-                )
-                return WAIT
-            async with self.state.state_lock:
-                async with self.db.session() as session:
-                    job = await session.get(Job, info.job_id)
-                    if (
-                        job is not None
-                        and job.attempt_id == info.attempt_id
-                        and job.state in ACTIVE_JOB_STATES
-                    ):
-                        job.publish_size_bytes = None
-                        job.updated_at_epoch = now_epoch()
-                        try:
-                            await session.commit()
-                        except Exception:
-                            await session.rollback()
-                            log.exception(
-                                f"Could not clear publish intent for job {info.job_id}"
-                            )
-            return CompleteResult("retry_publish", f"Could not publish result: {publish_error}")
-        published_ok = False
-        commit_failed = False
-        async with self.state.state_lock:
-            async with self.db.session() as session:
-                job = await session.get(Job, info.job_id)
-                if (
-                    job is None
-                    or job.attempt_id != info.attempt_id
-                    or job.state not in ACTIVE_JOB_STATES
-                ):
-                    commit_failed = True
-                    log.warning(f"Published job {info.job_id} after it was superseded")
-                else:
-                    job.state = "finished"
-                    job.owns_output = True
-                    job.publish_size_bytes = None
-                    job.error_string = None
-                    job.run_after_epoch = None
-                    job.attempt_id = None
-                    job.worker_id = (
-                        info.worker_id if info.worker_id in self.state.workers else None
-                    )
-                    job.updated_at_epoch = now_epoch()
-                    output_path = job.output_path
-                    try:
-                        await session.commit()
-                        published_ok = True
-                    except Exception:
-                        await session.rollback()
-                        log.exception(
-                            f"Published job {info.job_id} but could not record completion; "
-                            "intent kept for recovery"
-                        )
-                        commit_failed = True
-        if commit_failed:
-            # Leave the publish intent and the worker's result for the next
-            # pass; do not unlink anything or delete the worker job here.
-            return DONE
-        if published_ok:
-            await self._dispose_attempt(
-                info.attempt_id,
-                info.job_id,
-                worker_id=info.worker_id,
-                pending_path=pending,
-            )
-            log.info(f"Finished optimizing {info.source_path} -> {output_path}")
-            self.notifications.notify(
-                "Optimization finished",
-                f"Finished optimizing {info.source_path} to {output_path}",
-            )
-        self.wake()
         return DONE
 
     def _block_job(self, job: Job, conflict: str, now: float) -> None:

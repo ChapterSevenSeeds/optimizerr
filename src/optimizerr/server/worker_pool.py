@@ -57,6 +57,8 @@ class WorkerPool:
         runtime = self.state.workers.get(worker_id)
         if runtime is None:
             raise AttemptRequeue("Worker no longer exists")
+        if runtime.protocol_ok is False:
+            raise AttemptRequeue(f"Worker {runtime.name} uses an incompatible protocol")
         return runtime
 
     async def sync_from_db(self) -> None:
@@ -116,7 +118,7 @@ class WorkerPool:
 
     async def delete_job(self, worker_id: int, attempt_id: str) -> None:
         runtime = self.state.workers.get(worker_id)
-        if runtime is None:
+        if runtime is None or runtime.protocol_ok is False:
             return
         await self.client.delete_job(runtime.url, runtime.api_key, attempt_id)
 

@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from optimizerr import PROTOCOL_VERSION
 from optimizerr.server.filesystem import safe_unlink
 from optimizerr.server.transfers import ResultTransfer, SourceTransfer
 from optimizerr.shared.media import pending_path_for
@@ -84,13 +85,19 @@ class JobRunner:
         while True:
             runtime = self.manager.worker_pool.runtime_for(info.worker_id)
             try:
-                return await self.client.get_status(
+                status = await self.client.get_status(
                     runtime.url, runtime.api_key, timeout=timeout
                 )
             except WorkerConnectionError:
                 await asyncio.sleep(0.5)
+                continue
             except WorkerAuthError as exc:
                 raise WorkerJobFailed(str(exc)) from exc
+            if status.protocol_version != PROTOCOL_VERSION:
+                # The health loop may not have noticed yet.
+                runtime.protocol_ok = False
+                raise AttemptRequeue(f"Worker {runtime.name} uses an incompatible protocol")
+            return status
 
     async def _check_source(
         self, info: AttemptInfo, *, wait_available: bool = False
@@ -259,6 +266,7 @@ class JobRunner:
                     ),
                     check_source=self._download_check_source,
                 )
+                self.manager.mark_downloaded(info.attempt_id)
                 continue
             if result.kind == "retry_publish":
                 if publish_retries >= 3:

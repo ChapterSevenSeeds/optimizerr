@@ -1405,9 +1405,8 @@ def test_e2e_worker_delete_does_not_dispatch_during_detachment(
     stack = Stack(tmp_path)
     try:
         copy_file(video_4k_long, stack.library / "Active.mkv")
-        copy_file(video_4k_sdr, stack.library / "Waiting.mkv")
         server_url = stack.start_server(settle_seconds=0.4)
-        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 50}).raise_for_status()
         stack.start_worker("w1")
         registered = stack.register_worker("w1")
         assert stack.server is not None
@@ -1429,6 +1428,14 @@ def test_e2e_worker_delete_does_not_dispatch_during_detachment(
         def waiting() -> dict:
             return jobs_by_name(fetch_stats(server_url)).get("Waiting.mkv", {})
 
+        # The low transfer limit keeps the first file uploading. Add the second
+        # one only once the first holds the worker.
+        wait_until(
+            lambda: active().get("state") in ("uploading", "transcoding"),
+            timeout=30,
+            description="first file active",
+        )
+        copy_file(video_4k_sdr, stack.library / "Waiting.mkv")
         wait_until(
             lambda: active().get("state") in ("uploading", "transcoding")
             and waiting().get("state") == "queued",
@@ -1546,6 +1553,131 @@ def test_e2e_commit_failure_after_publish_move_recovers_as_finished(
         assert [row[3] for row in rows] == ["finished"]
         assert rows[0][4] == 0
         assert_optimized_output(stack.output_dir / "Movies" / "Movie - 1080p.mp4")
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_output_dir_change_waits_for_running_publication(
+    tmp_path: Path, video_4k_sdr: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from optimizerr.server import job_manager as job_manager_module
+
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        new_output = tmp_path / "output2"
+        new_output.mkdir()
+        original_publish = job_manager_module.publish_no_overwrite
+        waited: list[bool] = []
+
+        def change_output_dir() -> None:
+            httpx.put(
+                f"{server_url}/api/output-directory", json={"path": str(new_output)}, timeout=10
+            ).raise_for_status()
+
+        def publish_during_change(*args) -> None:
+            if not waited:
+                change = threading.Thread(target=change_output_dir)
+                change.start()
+                time.sleep(0.7)
+                waited.append(change.is_alive())
+            original_publish(*args)
+
+        monkeypatch.setattr(job_manager_module, "publish_no_overwrite", publish_during_change)
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+
+        def finished_new() -> bool:
+            current = jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {})
+            return current.get("state") == "finished" and current.get(
+                "output_path", ""
+            ).startswith(str(new_output))
+
+        wait_until(finished_new, timeout=60, description="finished in new output directory")
+        assert waited == [True]
+        assert [row[3] for row in _job_rows(stack)] == ["finished", "finished"]
+        assert_optimized_output(new_output / "Movies" / "Movie - 1080p.mp4")
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_incompatible_worker_loses_active_attempt(
+    tmp_path: Path, video_4k_sdr: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from optimizerr import PROTOCOL_VERSION
+    from optimizerr.worker import manager as worker_manager_module
+
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        # Slow enough that the attempt is still uploading when the protocol changes.
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 100}).raise_for_status()
+        worker = stack.start_worker("w1")
+        registered = stack.register_worker("w1")
+
+        def job() -> dict:
+            return jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {})
+
+        wait_until(
+            lambda: job().get("state") == "uploading", timeout=30, description="uploading"
+        )
+        monkeypatch.setattr(worker_manager_module, "PROTOCOL_VERSION", PROTOCOL_VERSION + 1)
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        wait_until(
+            lambda: job().get("state") == "queued", timeout=30, description="attempt released"
+        )
+        result = httpx.post(f"{server_url}/api/workers/{registered['id']}/test").json()
+        assert result["ok"] is False and "Incompatible" in result["message"]
+        # The server must not send cleanup requests to an incompatible worker.
+        status = httpx.get(
+            f"{worker.url}/v1/status",
+            headers={"Authorization": f"Bearer {stack.api_keys['w1']}"},
+        ).json()
+        assert status["job"] is not None
+
+        monkeypatch.setattr(worker_manager_module, "PROTOCOL_VERSION", PROTOCOL_VERSION)
+        wait_until(
+            lambda: job().get("state") == "finished", timeout=60, description="finished"
+        )
+        assert _job_rows(stack)[0][4] == 0
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_redownload_marks_attempt_downloaded_again(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        original_complete = orchestrator.jobs.complete
+        downloaded: list[bool] = []
+
+        async def lose_first_download(info, size, pending):
+            if not downloaded:
+                pending.unlink()
+            downloaded.append(orchestrator.state.active_attempts[info.attempt_id].downloaded)
+            return await original_complete(info, size, pending)
+
+        orchestrator.jobs.complete = lose_first_download  # type: ignore[method-assign]
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="finished after redownload",
+        )
+        assert downloaded == [True, True]
     finally:
         stack.stop_all()
 

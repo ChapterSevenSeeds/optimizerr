@@ -598,6 +598,69 @@ async def test_worker_client_transient_http_and_html_error_bodies() -> None:
         await client.close()
 
 
+async def test_download_chunk_stops_when_the_range_is_ignored() -> None:
+    from optimizerr.server import worker_client as wc
+
+    sent = 0
+
+    async def whole_file():
+        nonlocal sent
+        for _ in range(100):
+            sent += wc.TRANSFER_PIECE_SIZE
+            yield b"x" * wc.TRANSFER_PIECE_SIZE
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=whole_file())
+
+    client = wc.WorkerClient()
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(wc.WorkerClientError, match="more than the requested"):
+            await client.download_chunk(
+                "http://worker",
+                "key",
+                "a" * 32,
+                offset=0,
+                length=wc.TRANSFER_PIECE_SIZE,
+                limiter=TransferRateLimiter(0),
+            )
+        assert sent <= 3 * wc.TRANSFER_PIECE_SIZE
+    finally:
+        await client.close()
+
+
+async def test_worker_final_chunk_can_be_retried_after_manifest_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from optimizerr.worker.manager import WorkerManager
+
+    manager = WorkerManager(WorkerSettings(worker_api_key="x" * 10, worker_work_dir=tmp_path))
+    started: list[str] = []
+    monkeypatch.setattr(manager, "_start_transcoder", lambda rt: started.append(rt.attempt_id))
+    attempt = "a" * 32
+    spec = WorkerJobSpec(
+        source_size_bytes=4, source_mtime_ns=1, duration_seconds=1.0, is_hdr=False
+    )
+    await manager.create_job(attempt, spec)
+    chunk = b"abcd"
+    digest = hashlib.sha256(chunk).hexdigest()
+
+    def fail_write(self: WorkerJobRuntime) -> None:
+        raise OSError("simulated manifest failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkerJobRuntime, "write_manifest", fail_write)
+        with pytest.raises(OSError, match="simulated"):
+            await manager.accept_chunk(attempt, offset=0, data=chunk, sha256_hex=digest)
+    status = await manager.get_job_status(attempt)
+    assert status.state == "receiving" and status.received_bytes == 0 and started == []
+
+    await manager.accept_chunk(attempt, offset=0, data=chunk, sha256_hex=digest)
+    status = await manager.get_job_status(attempt)
+    assert status.state == "transcoding" and started == [attempt]
+
+
 async def test_worker_upload_disk_full_returns_507_and_keeps_offset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
