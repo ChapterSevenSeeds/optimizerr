@@ -27,7 +27,7 @@ class MediaFileList(BaseModel):
 
 @router.get("/files")
 async def list_files(
-    status: Literal["pending", "queued", "processing", "finished", "skipped", "errored"],
+    status: Literal["queued", "processing", "finished", "skipped", "errored"],
     services: ServicesDep,
     search: str = "",
 ) -> MediaFileList:
@@ -57,6 +57,5 @@ async def finish_file(file_id: int, services: ServicesDep) -> None:
 
 @router.post("/files/{file_id}/retry", status_code=204)
 async def retry_file(file_id: int, services: ServicesDep) -> None:
-    if not await services.media_files.change_status(file_id, "errored", "pending"):
+    if not await services.media_files.change_status(file_id, "errored", "queued"):
         raise HTTPException(409, "The file is no longer errored")
-    services.scanner.request_scan()

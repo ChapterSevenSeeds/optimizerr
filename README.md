@@ -47,16 +47,15 @@ The `media_files` table has one row per video, and its `status` is the only reco
 
 | Status | |
 | --- | --- |
-| `pending` | New or changed, waiting for the checks. |
-| `queued` | Waiting for a worker. |
+| `queued` | New or changed, waiting for a worker. |
 | `processing` | Going through the flow on a worker. |
 | `finished` | Done, or marked as finished in the UI. |
 | `skipped` | Not 4K. |
 | `errored` | Something failed. It stays there until you retry it or the file changes. |
 
-Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/server/flow.py):
+Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/server/flow.py). It starts when a worker is free to take the file, so until then every video is `queued`, 4K or not:
 
-1. Check that it is 4K.
+1. Check that it is 4K. If not, it is skipped.
 2. Upload it to a worker.
 3. Transcode it.
 4. Download the result.
@@ -82,6 +81,7 @@ python -m venv .venv
 .venv/bin/pyright
 
 python src/main.py server           # or: worker, openapi
+                                    # VS Code: "Debug Both" starts both
 ```
 
 ```sh
@@ -96,7 +96,7 @@ npm run generate-api                # after changing the server's API
 | | |
 | --- | --- |
 | `server/flow.py` | The flow and its steps. |
-| `server/scanner.py` | Finds new, changed and deleted files, and runs the checks. |
+| `server/scanner.py` | Finds and queues new and changed files, and forgets deleted ones. |
 | `server/worker_pool.py` | Hands queued files to workers. |
 | `server/worker_connection.py` | Talks to one worker. |
 | `server/live.py` | Tells the web UI what changed. |

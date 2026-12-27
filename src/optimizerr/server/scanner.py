@@ -9,9 +9,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from optimizerr.db import DatabaseManager, Library, MediaFile
-from optimizerr.server.flow import CHECKS
 from optimizerr.server.live import LiveUpdates
-from optimizerr.server.media_files import MediaFiles
 from optimizerr.server.worker_pool import WorkerPool
 
 log = logging.getLogger(f"optimizerr.{__name__}")
@@ -25,12 +23,9 @@ VIDEO_EXTENSIONS = frozenset(
 class Scanner:
     """Keeps the media_files table in sync with the libraries and queues new files."""
 
-    def __init__(
-        self, db: DatabaseManager, live: LiveUpdates, media_files: MediaFiles, pool: WorkerPool
-    ) -> None:
+    def __init__(self, db: DatabaseManager, live: LiveUpdates, pool: WorkerPool) -> None:
         self.db = db
         self.live = live
-        self.media_files = media_files
         self.pool = pool
         self._scan_requested = asyncio.Event()
 
@@ -42,7 +37,6 @@ class Scanner:
             self._scan_requested.clear()
             try:
                 await self.scan()
-                await self.check_pending_files()
             except Exception:
                 log.exception("Scan failed")
             settings = await self.db.app_settings()
@@ -60,7 +54,7 @@ class Scanner:
                 log.warning(f"Could not read library {library.name}: {exc}")
                 continue
             await self._save(library, found)
-        # A library or the output directory may have come back.
+        # There may be new files, or a library or the output directory may have come back.
         self.pool.wake()
         self.live.changed("libraries", "settings")
 
@@ -85,7 +79,7 @@ class Scanner:
                     outdated.add(file.id)
                 file.size_bytes = size_bytes
                 file.mtime_ns = mtime_ns
-                file.status = "pending"
+                file.status = "queued"
                 file.error = None
                 file.updated_at = time.time()
             for deleted in known.values():
@@ -94,35 +88,6 @@ class Scanner:
             await session.commit()
         await self.pool.stop_flows(lambda file: file.id in outdated)
         self.live.changed("files")
-
-    async def check_pending_files(self) -> None:
-        library_ids = [library.id for library in await self._available_libraries()]
-        async with self.db.session() as session:
-            query = (
-                select(MediaFile)
-                .where(MediaFile.status == "pending", MediaFile.library_id.in_(library_ids))
-                .order_by(MediaFile.id)
-            )
-            files = (await session.scalars(query)).all()
-        if not files:
-            return
-
-        # Files that change during this pause are still being copied.
-        await asyncio.sleep((await self.db.app_settings()).settle_seconds)
-        for file in files:
-            try:
-                stat = await asyncio.to_thread(file.source.stat)
-                if (stat.st_size, stat.st_mtime_ns) != (file.size_bytes, file.mtime_ns):
-                    continue  # The next scan picks up the change.
-                passed = await asyncio.to_thread(passes_checks, file.source)
-            except OSError as exc:
-                log.warning(f"Could not read {file.source}: {exc}")
-            except Exception as exc:
-                await self.media_files.mark_errored(file, exc)
-            else:
-                status = "queued" if passed else "skipped"
-                await self.media_files.change_status(file.id, "pending", status)
-                self.pool.wake()
 
 
 def find_videos(root: Path) -> dict[str, tuple[int, int]]:
@@ -142,7 +107,3 @@ def find_videos(root: Path) -> dict[str, tuple[int, int]]:
                 stat = path.stat()
                 found[path.relative_to(root).as_posix()] = (stat.st_size, stat.st_mtime_ns)
     return found
-
-
-def passes_checks(source: Path) -> bool:
-    return all(check(source) for check in CHECKS)

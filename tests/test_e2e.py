@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -82,13 +83,13 @@ def test_failure_is_errored_immediately_and_can_be_retried(stack: Stack, video_4
     source = stack.library / "Movie.mkv"
     source.write_bytes(b"not a video")
     stack.add_library()
+    stack.add_worker()
     assert "ffprobe failed" in stack.wait_for("errored", "Movie.mkv")["error"]
 
     # A failure on the worker: the output folder cannot be created.
     blocker = stack.output / "Movies"
     blocker.write_text("in the way")
     shutil.copy(video_4k, source)
-    stack.add_worker()
     wait_until(
         lambda: any("Movies" in file["error"] for file in stack.files("errored")),
         "the flow to fail",
@@ -115,7 +116,7 @@ def test_change_and_deletion_stop_the_running_flow(stack: Stack, video_4k_long: 
 
     source.unlink()
     wait_until(lambda: stack.current_step() is None, "the flow to stop")
-    for status in ("pending", "queued", "processing", "finished", "errored"):
+    for status in ("queued", "processing", "finished", "errored"):
         assert stack.names(status) == []
     assert list(stack.output.rglob("*.mp4")) == []
 
@@ -255,21 +256,40 @@ def test_interrupted_file_is_queued_when_its_worker_stays_away(
     stack.wait_for("queued", "Movie.mkv")
 
 
-def test_workers_wait_until_they_are_started(stack: Stack, video_4k: Path) -> None:
+def test_files_stay_queued_until_workers_are_started(
+    stack: Stack, video_4k: Path, video_1080p: Path
+) -> None:
     stack.change_settings(start_workers_automatically=False)
     stack.stop_server()
     stack.start_server()
     shutil.copy(video_4k, stack.library / "Movie.mkv")
+    shutil.copy(video_1080p, stack.library / "Small.mp4")
     stack.add_library()
     stack.add_worker()
     stack.wait_for("queued", "Movie.mkv")
     wait_until(lambda: stack.api.get("/workers").json()[0]["online"], "the worker to be online")
     with pytest.raises(AssertionError):
-        wait_until(lambda: stack.names("queued") == [], "nothing", timeout=2)
+        wait_until(lambda: len(stack.names("queued")) != 2, "nothing", timeout=2)
 
     assert stack.api.get("/settings").json()["workers_started"] is False
     assert stack.api.post("/workers/start").status_code == 204
     assert stack.api.get("/settings").json()["workers_started"] is True
+    stack.wait_for("finished", "Movie.mkv")
+    stack.wait_for("skipped", "Small.mp4")
+
+
+def test_file_that_is_still_being_copied_is_left_alone(stack: Stack, video_4k: Path) -> None:
+    stack.change_settings(settle_seconds=1)
+    stack.add_library()
+    stack.add_worker()
+    content = video_4k.read_bytes()
+    piece = len(content) // 10 + 1
+    with (stack.library / "Movie.mkv").open("wb") as file:
+        for start in range(0, len(content), piece):
+            file.write(content[start : start + piece])
+            file.flush()
+            time.sleep(0.3)
+            assert stack.current_step() is None
     stack.wait_for("finished", "Movie.mkv")
 
 

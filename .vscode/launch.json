@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Server",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/main.py",
+      "args": ["server"],
+      "env": { "output_dir": "debug-output" }
+    },
+    {
+      "name": "Worker",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/main.py",
+      "args": ["worker"],
+      "env": { "worker_api_key": "test-key" }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Debug Both",
+      "configurations": ["Server", "Worker"]
+    }
+  ]
+}

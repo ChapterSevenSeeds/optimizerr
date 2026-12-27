@@ -39,7 +39,7 @@ def create_server_app(server_settings: ServerSettings | None) -> FastAPI:
         media_files = MediaFiles(db, live, notifier)
         started = app_settings.start_workers_automatically
         pool = WorkerPool(server_settings, db, limiter, live, notifier, media_files, started)
-        scanner = Scanner(db, live, media_files, pool)
+        scanner = Scanner(db, live, pool)
         app.state.services = Services(
             server_settings, db, limiter, live, notifier, media_files, pool, scanner
         )

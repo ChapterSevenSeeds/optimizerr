@@ -46,11 +46,10 @@ class Library(Base):
 class MediaFile(Base):
     """A video in a library. `status` is the only record of what was done with it.
 
-    pending     found or changed, waiting for the flow's checks
-    queued      passed the checks, waiting for a worker
+    queued      new or changed, waiting for a worker
     processing  going through the flow on a worker
     finished    the flow completed, or the user marked it as finished
-    skipped     the checks decided there is nothing to do
+    skipped     the flow's checks decided there is nothing to do
     errored     a check or step failed, see `error`
     """
 

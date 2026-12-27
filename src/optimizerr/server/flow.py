@@ -1,7 +1,8 @@
 """The one hard-coded flow: turn 4K media into 1080p files in the output directory.
 
-CHECKS run on the server and decide whether a file needs to be processed at all.
-STEPS then run in order, together with the worker that picked the file up.
+A flow starts when a worker is free to take a file, and keeps that worker until the
+end. CHECKS run first, on the server, and decide whether the file needs to be processed
+at all. STEPS then run in order, together with the worker.
 
 A step only knows the Flow it is given, so steps can be reordered, replaced or
 given parameters without touching the scanner or the worker pool.
@@ -12,6 +13,7 @@ flow continues after a server restart, by simply running again on the same worke
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -61,6 +63,13 @@ class Flow:
             return None
         elapsed = time.monotonic() - started
         return elapsed * (1 - self.progress) / (self.progress - first_progress)
+
+    async def passes_checks(self) -> bool:
+        self.start_step("Checking")
+        for check in CHECKS:
+            if not await asyncio.to_thread(check, self.file.source):
+                return False
+        return True
 
     async def run(self) -> None:
         self.result.parent.mkdir(exist_ok=True)

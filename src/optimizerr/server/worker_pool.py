@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, and_, select, update
 
 from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager, Library, MediaFile, Worker
@@ -125,6 +126,7 @@ class WorkerPool:
                     continue
             except Exception:
                 log.exception(f"Unexpected error while using worker {worker.name}")
+            # Every worker reports at least twice a minute, so files that settle are noticed.
             await worker.changed.wait()
 
     async def _next_file(self, worker: WorkerConnection) -> MediaFile | None:
@@ -157,7 +159,11 @@ class WorkerPool:
                 await worker.discard_job()
             return file
 
-        queued = MediaFile.status == "queued"
+        # Files that changed very recently may still be being copied.
+        settle_seconds = (await self.db.app_settings()).settle_seconds
+        queued = and_(
+            MediaFile.status == "queued", MediaFile.updated_at <= time.time() - settle_seconds
+        )
         max_bytes = worker.state.free_disk_bytes - SPARE_DISK_BYTES
         file = await self._claim(available, queued, MediaFile.size_bytes <= max_bytes)
         if file is None and await self._is_any(available, queued):
@@ -209,11 +215,16 @@ class WorkerPool:
 
     async def _run_flow(self, flow: Flow) -> None:
         file = flow.file
-        log.info(f"Optimizing {file.source} on worker {flow.worker.name}")
-        self.notifications.notify(
-            "Optimization started", f"Optimizing {file.source} on worker {flow.worker.name}."
-        )
         try:
+            if not await self._is_unchanged(file):
+                return
+            if not await flow.passes_checks():
+                await self.media_files.change_status(file.id, "processing", "skipped")
+                return
+            log.info(f"Optimizing {file.source} on worker {flow.worker.name}")
+            self.notifications.notify(
+                "Optimization started", f"Optimizing {file.source} on worker {flow.worker.name}."
+            )
             await flow.run()
         except asyncio.CancelledError:
             if not self._closing:
@@ -233,6 +244,20 @@ class WorkerPool:
                 self.notifications.notify(
                     "Optimization finished", f"Finished optimizing {file.source}."
                 )
+
+    async def _is_unchanged(self, file: MediaFile) -> bool:
+        """Compare a file with what the last scan saw. If it differs, it has to settle again."""
+        changes: dict[str, int] = {}
+        try:
+            stat = await asyncio.to_thread(file.source.stat)
+        except OSError as exc:
+            log.warning(f"Could not read {file.source}: {exc}")  # The next scan may remove it.
+        else:
+            if (stat.st_size, stat.st_mtime_ns) == (file.size_bytes, file.mtime_ns):
+                return True
+            changes = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        await self.media_files.change_status(file.id, "processing", "queued", **changes)
+        return False
 
     async def _requeue(self, file: MediaFile) -> None:
         """Put a file back in its old place in the queue."""
