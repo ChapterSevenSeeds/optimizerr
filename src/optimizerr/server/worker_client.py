@@ -13,6 +13,24 @@ log = logging.getLogger(f"optimizerr.{__name__}")
 
 TRANSFER_CHUNK_SIZE = 64 * 1024 * 1024
 TRANSFER_PIECE_SIZE = 256 * 1024
+TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 502, 503, 504})
+
+
+def _json_detail(response: httpx.Response, default: str) -> str:
+    try:
+        payload = response.json()
+    except Exception:
+        return default
+    if isinstance(payload, dict) and isinstance(payload.get("detail"), str):
+        return payload["detail"]
+    return default
+
+
+def _transient_error(label: str, response: httpx.Response) -> None:
+    if response.status_code in TRANSIENT_HTTP_STATUSES:
+        raise WorkerConnectionError(
+            f"Worker {label} returned transient HTTP {response.status_code}"
+        )
 
 
 class WorkerClientError(Exception):
@@ -86,6 +104,7 @@ class WorkerClient:
             raise self._wrap_transport(exc) from exc
         if response.status_code == 401:
             raise WorkerAuthError("Worker rejected the API key")
+        _transient_error("status", response)
         if response.status_code != 200:
             raise WorkerClientError(f"Worker status returned HTTP {response.status_code}")
         try:
@@ -106,10 +125,11 @@ class WorkerClient:
             raise self._wrap_transport(exc) from exc
         if response.status_code == 401:
             raise WorkerAuthError("Worker rejected the API key")
+        _transient_error("create job", response)
         if response.status_code == 409:
-            raise WorkerBusyError(response.json().get("detail", "Worker is busy"))
+            raise WorkerBusyError(_json_detail(response, "Worker is busy"))
         if response.status_code == 507:
-            raise WorkerInsufficientStorageError(response.json().get("detail", "Insufficient disk space"))
+            raise WorkerInsufficientStorageError(_json_detail(response, "Insufficient disk space"))
         if response.status_code != 200:
             raise WorkerClientError(f"Worker create job returned HTTP {response.status_code}: {response.text}")
         try:
@@ -162,18 +182,23 @@ class WorkerClient:
             raise self._wrap_transport(exc) from exc
         if response.status_code == 401:
             raise WorkerAuthError("Worker rejected the API key")
+        _transient_error("upload", response)
         if response.status_code == 409:
             try:
                 payload = response.json()
             except Exception:
                 payload = {}
-            if isinstance(payload.get("received_bytes"), int):
-                raise WorkerOffsetMismatch(payload["received_bytes"])
-            if payload.get("code") == "state":
-                raise WorkerStateConflict(payload.get("detail", "Worker rejected upload"))
-            raise WorkerClientError(payload.get("detail", "Worker rejected upload"))
+            if isinstance(payload, dict):
+                if isinstance(payload.get("received_bytes"), int):
+                    raise WorkerOffsetMismatch(payload["received_bytes"])
+                if payload.get("code") == "state":
+                    raise WorkerStateConflict(payload.get("detail", "Worker rejected upload"))
+                raise WorkerClientError(payload.get("detail", "Worker rejected upload"))
+            raise WorkerClientError("Worker rejected upload")
         if response.status_code == 404:
             raise WorkerResultUnavailable("Worker no longer has this job")
+        if response.status_code == 507:
+            raise WorkerInsufficientStorageError(_json_detail(response, "Insufficient disk space"))
         if response.status_code != 200:
             raise WorkerClientError(
                 f"Worker upload returned HTTP {response.status_code}: {response.text[:500]}"
@@ -209,6 +234,10 @@ class WorkerClient:
                     raise WorkerAuthError("Worker rejected the API key")
                 if response.status_code == 404:
                     raise WorkerResultUnavailable("Worker result is not available")
+                if response.status_code in TRANSIENT_HTTP_STATUSES:
+                    raise WorkerConnectionError(
+                        f"Worker result download returned transient HTTP {response.status_code}"
+                    )
                 if response.status_code not in (200, 206):
                     raise WorkerClientError(
                         f"Worker result download returned HTTP {response.status_code}"

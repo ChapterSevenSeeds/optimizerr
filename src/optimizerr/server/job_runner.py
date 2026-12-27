@@ -11,6 +11,7 @@ from optimizerr.server.state import (
     AttemptInfo,
     AttemptRequeue,
     SourceChangedDuringJob,
+    SourceCheckUnavailable,
     SourceMissingDuringJob,
     WorkerJobFailed,
 )
@@ -45,7 +46,10 @@ class JobRunner:
             manager.client, manager.limiter, manager.worker_pool, manager.state.upload_lock
         )
         self.result_transfer = ResultTransfer(
-            manager.client, manager.limiter, manager.worker_pool
+            manager.client,
+            manager.limiter,
+            manager.worker_pool,
+            manager.output_storage_ready,
         )
 
     @property
@@ -60,9 +64,10 @@ class JobRunner:
             # pass cancels this job and schedules a new one for the new revision.
             pass
         except SourceMissingDuringJob:
-            status = await self.manager.record_file_deleted(info.file_id)
-            if status == "unavailable":
-                # The library vanished: requeue instead of leaving the job active.
+            status = await self.manager.check_file(info.file_id)
+            if status in ("error", "unchanged"):
+                # The library vanished or the file reappeared: requeue rather
+                # than treating deletion as confirmed.
                 await self.manager.release(
                     info.attempt_id, "Source deletion could not be confirmed"
                 )
@@ -87,8 +92,11 @@ class JobRunner:
             except WorkerAuthError as exc:
                 raise WorkerJobFailed(str(exc)) from exc
 
-    async def _check_source(self, info: AttemptInfo) -> None:
-        # Raises AttemptRequeue when the worker has disappeared.
+    async def _check_source(
+        self, info: AttemptInfo, *, wait_available: bool = False
+    ) -> None:
+        # Raises AttemptRequeue / SourceCheckUnavailable when the worker or
+        # storage has disappeared.
         self.manager.worker_pool.runtime_for(info.worker_id)
         status = await self.manager.check_file(info.file_id)
         if status == "missing":
@@ -96,7 +104,12 @@ class JobRunner:
         if status == "changed":
             raise SourceChangedDuringJob
         if status == "error":
+            if wait_available:
+                raise SourceCheckUnavailable
             raise AttemptRequeue("Could not re-check source")
+
+    async def _download_check_source(self, info: AttemptInfo) -> None:
+        await self._check_source(info, wait_available=True)
 
     def _job_spec(self, info: AttemptInfo) -> WorkerJobSpec:
         return WorkerJobSpec(
@@ -215,8 +228,44 @@ class JobRunner:
             on_progress=lambda progress, _info=info: self.manager.set_progress(
                 _info, progress
             ),
-            check_source=self._check_source,
+            check_source=self._download_check_source,
         )
+        self.manager.mark_downloaded(info.attempt_id)
 
         # 4. Validate the source once more and atomically publish the result.
-        await self.manager.complete(info, result_size, pending_path)
+        # Keep finished downloads through storage outages and retry publish
+        # errors and incomplete downloads a bounded number of times.
+        redownloads = 0
+        publish_retries = 0
+        while True:
+            result = await self.manager.complete(info, result_size, pending_path)
+            if result.kind == "done":
+                return
+            if result.kind == "wait":
+                await asyncio.sleep(1.0)
+                continue
+            if result.kind == "redownload":
+                if redownloads >= 3:
+                    await self.manager.fail(
+                        info, result.message or "Result download was incomplete"
+                    )
+                    return
+                redownloads += 1
+                pending_path = await self.result_transfer.download(
+                    info,
+                    result_size,
+                    on_progress=lambda progress, _info=info: self.manager.set_progress(
+                        _info, progress
+                    ),
+                    check_source=self._download_check_source,
+                )
+                continue
+            if result.kind == "retry_publish":
+                if publish_retries >= 3:
+                    await self.manager.fail(
+                        info, result.message or "Could not publish result"
+                    )
+                    return
+                publish_retries += 1
+                await asyncio.sleep(0.5)
+                continue

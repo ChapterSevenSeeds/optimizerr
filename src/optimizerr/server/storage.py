@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,12 +9,55 @@ from sqlalchemy import select
 from optimizerr.db import DatabaseManager
 from optimizerr.db.models import AppSettings, Library
 
+_INVALID_NAME_CHARS = set('<>:"/\\|?*')
+
+
+class StorageError(Exception):
+    """A storage setting is invalid or conflicts with the current configuration."""
+
 
 @dataclass(frozen=True)
 class LibraryInfo:
     id: int
     name: str
     path: Path
+
+
+def check_directory(raw: str, label: str, *, writable: bool = False) -> Path:
+    value = raw.strip()
+    if not value:
+        raise StorageError(f"{label} must not be empty")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise StorageError(f"{label} must be an absolute path: {value}")
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        raise StorageError(f"{label} could not be resolved: {exc}") from exc
+    if not resolved.is_dir():
+        raise StorageError(f"{label} is not an existing directory: {value}")
+    if not os.access(resolved, os.R_OK | os.X_OK):
+        raise StorageError(f"{label} is not readable: {value}")
+    if writable and not os.access(resolved, os.W_OK | os.X_OK):
+        raise StorageError(f"{label} is not writable: {value}")
+    return resolved
+
+
+def validate_library_name(raw: str | None, resolved: Path) -> str:
+    name = (raw or "").strip() or resolved.name
+    if not name:
+        raise StorageError("Library name is required for this path")
+    if (
+        name in (".", "..")
+        or name.endswith((" ", "."))
+        or any(ch in _INVALID_NAME_CHARS or ord(ch) < 32 for ch in name)
+    ):
+        raise StorageError(f"Library name is not valid as a folder name: {name}")
+    return name
+
+
+def paths_overlap(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
 
 
 class StorageConfig:

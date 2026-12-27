@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from optimizerr.shared.models import ProgressContract, WorkerStatusResponse
 
@@ -31,6 +32,7 @@ class WorkerRuntime:
     protocol_ok: bool | None = None
     cooldown_until: float = 0.0
     updating: bool = False
+    generation: int = 0
 
 
 @dataclass
@@ -39,6 +41,19 @@ class AttemptRuntime:
     job_id: int
     worker_id: int
     task: asyncio.Task[None] | None = None
+    downloaded: bool = False
+
+
+@dataclass(frozen=True)
+class CompleteResult:
+    """What JobRunner should do after JobManager.complete() returns."""
+
+    kind: Literal["done", "wait", "redownload", "retry_publish"]
+    message: str | None = None
+
+
+DONE = CompleteResult("done")
+WAIT = CompleteResult("wait")
 
 
 @dataclass(frozen=True)
@@ -75,6 +90,10 @@ class SourceChangedDuringJob(Exception):
 
 class SourceMissingDuringJob(Exception):
     pass
+
+
+class SourceCheckUnavailable(Exception):
+    """The source could not be checked right now (e.g. an unavailable library)."""
 
 
 class OutputConflict(Exception):

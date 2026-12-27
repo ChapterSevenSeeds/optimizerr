@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from optimizerr.server.filesystem import (
+    PendingFileUnavailableError,
+    await_blocking,
     read_source_chunk,
     safe_unlink,
     write_pending_chunk,
@@ -14,19 +17,18 @@ from optimizerr.server.state import (
     AttemptInfo,
     AttemptRequeue,
     SourceChangedDuringJob,
+    SourceCheckUnavailable,
     SourceMissingDuringJob,
     WorkerJobFailed,
 )
 from optimizerr.server.worker_client import (
     TRANSFER_CHUNK_SIZE,
     WorkerAuthError,
-    WorkerBusyError,
     WorkerClient,
     WorkerConnectionError,
     WorkerInsufficientStorageError,
     WorkerOffsetMismatch,
     WorkerResultUnavailable,
-    sha256_hex,
 )
 from optimizerr.server.worker_pool import WorkerPool
 from optimizerr.shared.media import pending_path_for
@@ -35,6 +37,38 @@ from optimizerr.shared.progress import progress_contract
 
 ProgressSink = Callable[[ProgressContract], None]
 SourceCheck = Callable[[AttemptInfo], Awaitable[None]]
+OutputStorageCheck = Callable[[Path], Awaitable[bool]]
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_source_chunk_hashed(
+    path: Path, offset: int, length: int
+) -> tuple[bytes, str]:
+    data = read_source_chunk(path, offset, length)
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def compute_download_resume(pending_path: Path, result_size: int) -> int:
+    """Return the only offset that is safe to resume from after a restart.
+
+    Each chunk is fsynced before the next one starts, so the largest chunk
+    boundary strictly below the file size is durable. Anything after that
+    (including a full-looking final partial chunk) may be lost or zero-filled
+    and is downloaded again.
+    """
+    try:
+        size = pending_path.stat().st_size
+    except OSError:
+        return 0
+    if size <= 0:
+        return 0
+    if size > result_size:
+        safe_unlink(pending_path)
+        return 0
+    return ((size - 1) // TRANSFER_CHUNK_SIZE) * TRANSFER_CHUNK_SIZE
 
 
 class SourceTransfer:
@@ -65,17 +99,21 @@ class SourceTransfer:
         upload_lock_held = False
         try:
             while offset < info.source_size_bytes:
+                # Hold the shared upload slot before reading a chunk so waiting
+                # attempts do not keep 64 MiB buffers alive.
+                if not upload_lock_held:
+                    await self.upload_lock.acquire()
+                    upload_lock_held = True
                 await check_source(info)
                 chunk_len = min(TRANSFER_CHUNK_SIZE, info.source_size_bytes - offset)
                 try:
-                    data = await asyncio.to_thread(
-                        read_source_chunk, info.source_path, offset, chunk_len
+                    data, digest = await asyncio.to_thread(
+                        _read_source_chunk_hashed, info.source_path, offset, chunk_len
                     )
                 except FileNotFoundError as exc:
                     raise SourceMissingDuringJob from exc
                 if len(data) != chunk_len:
                     raise SourceChangedDuringJob
-                digest = sha256_hex(data)
                 runtime = self.worker_pool.runtime_for(info.worker_id)
                 total = float(info.source_size_bytes)
 
@@ -84,9 +122,6 @@ class SourceTransfer:
                         progress_contract("bytes", float(processed), _total, None)
                     )
 
-                if not upload_lock_held:
-                    await self.upload_lock.acquire()
-                    upload_lock_held = True
                 try:
                     response = await self.client.upload_chunk(
                         runtime.url,
@@ -108,11 +143,11 @@ class SourceTransfer:
                     break
                 except WorkerConnectionError:
                     # Let other jobs use the upload slot while this worker is unreachable.
+                    data = b""
+                    digest = ""
                     self.upload_lock.release()
                     upload_lock_held = False
                     await asyncio.sleep(0.5)
-                except WorkerBusyError as exc:
-                    raise AttemptRequeue(str(exc), avoid_worker_id=info.worker_id) from exc
                 except WorkerInsufficientStorageError as exc:
                     raise AttemptRequeue(str(exc), avoid_worker_id=info.worker_id) from exc
                 except WorkerAuthError as exc:
@@ -131,10 +166,12 @@ class ResultTransfer:
         client: WorkerClient,
         limiter: TransferRateLimiter,
         worker_pool: WorkerPool,
+        check_output_storage: OutputStorageCheck,
     ) -> None:
         self.client = client
         self.limiter = limiter
         self.worker_pool = worker_pool
+        self.check_output_storage = check_output_storage
 
     async def download(
         self,
@@ -145,20 +182,30 @@ class ResultTransfer:
         check_source: SourceCheck,
     ) -> Path:
         pending_path = pending_path_for(info.output_path, info.attempt_id)
-        pending_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            offset = pending_path.stat().st_size if pending_path.exists() else 0
-        except OSError:
-            offset = 0
-        if offset > result_size or offset < 0:
-            safe_unlink(pending_path)
-            offset = 0
+        offset = await asyncio.to_thread(
+            compute_download_resume, pending_path, result_size
+        )
         total_result = float(result_size)
         on_progress(progress_contract("bytes", float(offset), total_result, None))
 
         checksum_failures = 0
+        needs_resume = False
         while offset < result_size:
-            await check_source(info)
+            if not await self.check_output_storage(info.output_path):
+                needs_resume = True
+                await asyncio.sleep(1.0)
+                continue
+            if needs_resume:
+                offset = await asyncio.to_thread(
+                    compute_download_resume, pending_path, result_size
+                )
+                on_progress(progress_contract("bytes", float(offset), total_result, None))
+                needs_resume = False
+            try:
+                await check_source(info)
+            except SourceCheckUnavailable:
+                await asyncio.sleep(1.0)
+                continue
             chunk_len = min(TRANSFER_CHUNK_SIZE, result_size - offset)
             runtime = self.worker_pool.runtime_for(info.worker_id)
 
@@ -188,12 +235,26 @@ class ResultTransfer:
                 raise AttemptRequeue("Worker reported a different result size")
             if len(data) != chunk_len:
                 raise AttemptRequeue("Worker returned a short result chunk")
-            if not sha_header or sha_header.lower() != sha256_hex(data).lower():
+            actual_sha = await asyncio.to_thread(_sha256_hex, data)
+            if not sha_header or sha_header.lower() != actual_sha.lower():
                 checksum_failures += 1
                 if checksum_failures >= 3:
                     raise WorkerJobFailed("Result download failed checksum verification")
                 continue
-            await asyncio.to_thread(write_pending_chunk, pending_path, offset, data)
+            # Re-check storage immediately before writing: a missing share must
+            # not be recreated on the underlying local disk.
+            if not await self.check_output_storage(info.output_path):
+                needs_resume = True
+                await asyncio.sleep(1.0)
+                continue
+            try:
+                await await_blocking(write_pending_chunk, pending_path, offset, data)
+            except PendingFileUnavailableError:
+                offset = await asyncio.to_thread(
+                    compute_download_resume, pending_path, result_size
+                )
+                on_progress(progress_contract("bytes", float(offset), total_result, None))
+                continue
             offset += len(data)
             on_progress(progress_contract("bytes", float(offset), total_result, None))
 

@@ -137,6 +137,8 @@ class StatsResponseContract(BaseModel):
     transfer_limit_kbps: int
     jobs: list[JobContract]
     total_finished_jobs: int = 0
+    total_queued_jobs: int = 0
+    total_errored_jobs: int = 0
     workers: list[WorkerContract]
 
 

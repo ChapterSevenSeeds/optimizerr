@@ -60,38 +60,53 @@ class WorkerPool:
         return runtime
 
     async def sync_from_db(self) -> None:
-        async with self.db.session() as session:
-            rows = (await session.execute(select(Worker).order_by(Worker.id))).scalars().all()
-        seen: set[int] = set()
-        changed = False
-        for row in rows:
-            seen.add(row.id)
-            runtime = self.state.workers.get(row.id)
-            if runtime is None:
-                self.state.workers[row.id] = WorkerRuntime(
-                    id=row.id,
-                    name=row.name,
-                    url=row.url,
-                    api_key=row.api_key,
-                    enabled=row.enabled,
-                )
-                changed = True
-            else:
-                if (
-                    runtime.name != row.name
-                    or runtime.url != row.url
-                    or runtime.api_key != row.api_key
-                    or runtime.enabled != row.enabled
-                ):
-                    runtime.name = row.name
-                    runtime.url = row.url
-                    runtime.api_key = row.api_key
-                    runtime.enabled = row.enabled
+        async with self.state.state_lock:
+            async with self.db.session() as session:
+                rows = (
+                    await session.execute(select(Worker).order_by(Worker.id))
+                ).scalars().all()
+            seen: set[int] = set()
+            changed = False
+            for row in rows:
+                seen.add(row.id)
+                runtime = self.state.workers.get(row.id)
+                if runtime is None:
+                    self.state.workers[row.id] = WorkerRuntime(
+                        id=row.id,
+                        name=row.name,
+                        url=row.url,
+                        api_key=row.api_key,
+                        enabled=row.enabled,
+                    )
                     changed = True
-        missing = [worker_id for worker_id in self.state.workers if worker_id not in seen]
-        for worker_id in missing:
-            self.state.workers.pop(worker_id, None)
-            changed = True
+                else:
+                    connection_changed = (
+                        runtime.url != row.url or runtime.api_key != row.api_key
+                    )
+                    if (
+                        runtime.name != row.name
+                        or connection_changed
+                        or runtime.enabled != row.enabled
+                    ):
+                        runtime.name = row.name
+                        runtime.url = row.url
+                        runtime.api_key = row.api_key
+                        runtime.enabled = row.enabled
+                        if connection_changed:
+                            # Discard health from the old connection; health
+                            # polls started before the change are ignored.
+                            runtime.generation += 1
+                            runtime.online = False
+                            runtime.status = None
+                            runtime.last_ok = None
+                            runtime.last_seen_at = None
+                            runtime.protocol_ok = None
+                            runtime.last_error = None
+                        changed = True
+            missing = [worker_id for worker_id in self.state.workers if worker_id not in seen]
+            for worker_id in missing:
+                self.state.workers.pop(worker_id, None)
+                changed = True
         if changed:
             self._notify_changed()
 
@@ -125,10 +140,23 @@ class WorkerPool:
         runtime = self.state.workers.get(worker_id)
         if runtime is None or runtime.updating:
             return
+        generation = runtime.generation
+        url, api_key = runtime.url, runtime.api_key
         try:
-            status = await self.client.get_status(runtime.url, runtime.api_key, timeout=2.0)
+            status = await self.client.get_status(url, api_key, timeout=2.0)
         except (WorkerAuthError, WorkerClientError) as exc:
-            runtime.last_error = str(exc)
+            current = self.state.workers.get(worker_id)
+            if (
+                current is not None
+                and current is runtime
+                and current.generation == generation
+                and not current.updating
+            ):
+                runtime.last_error = str(exc)
+            return
+        current = self.state.workers.get(worker_id)
+        if current is not runtime or runtime.generation != generation or runtime.updating:
+            # A stale response from a replaced connection must not change state.
             return
         was_online = runtime.online
         runtime.online = True
@@ -151,10 +179,12 @@ class WorkerPool:
                 f"Worker {runtime.name} is online (version {status.version}).",
             )
         # Clean up jobs the worker still has that the server no longer owns.
-        if status.job is not None:
+        # Only do this for a compatible worker, and only through the connection
+        # the status response came from.
+        if runtime.protocol_ok and status.job is not None:
             attempt_id = status.job.attempt_id
             if attempt_id not in self.state.active_attempts:
-                await self.client.delete_job(runtime.url, runtime.api_key, attempt_id)
+                await self.client.delete_job(url, api_key, attempt_id)
 
     async def reaper_loop(self) -> None:
         while not self.state.stopping:

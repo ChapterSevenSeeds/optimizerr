@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from optimizerr.db import DatabaseManager
 from optimizerr.db.models import ACTIVE_JOB_STATES, Job, MediaFile, Worker
@@ -14,6 +14,8 @@ from optimizerr.server.worker_pool import WorkerPool
 from optimizerr.shared.models import JobContract, StatsResponseContract
 
 FINISHED_JOB_LIMIT = 100
+QUEUED_JOB_LIMIT = 100
+ERRORED_JOB_LIMIT = 100
 ACTIVE_OR_FINISHED = (*ACTIVE_JOB_STATES, "finished")
 
 
@@ -57,39 +59,59 @@ class StatsService:
                 .join(latest_ids, Job.id == latest_ids.c.max_id)
                 .join(MediaFile, Job.file_id == MediaFile.id)
             )
-            # Skipped and cancelled jobs are history: they still count as the
-            # latest job so an older finished job never resurfaces, but they are
-            # not shown on the dashboard.
             active_rows = (
                 await session.execute(
-                    latest_join.where(
-                        Job.state.notin_(("skipped", "cancelled", "finished"))
-                    ).order_by(Job.id.desc())
+                    latest_join.where(Job.state.in_(ACTIVE_JOB_STATES)).order_by(
+                        Job.id.desc()
+                    )
+                )
+            ).all()
+            queued_rows = (
+                await session.execute(
+                    latest_join.where(Job.state.in_(("queued", "pending")))
+                    .order_by(
+                        case((Job.state == "queued", 0), else_=1),
+                        Job.id.asc(),
+                    )
+                    .limit(QUEUED_JOB_LIMIT)
+                )
+            ).all()
+            errored_rows = (
+                await session.execute(
+                    latest_join.where(Job.state.in_(("failed", "blocked")))
+                    .order_by(
+                        case((Job.state == "failed", 0), else_=1),
+                        Job.updated_at_epoch.desc(),
+                        Job.id.desc(),
+                    )
+                    .limit(ERRORED_JOB_LIMIT)
                 )
             ).all()
             finished_rows = (
                 await session.execute(
                     latest_join.where(Job.state == "finished")
-                    .order_by(Job.id.desc())
+                    .order_by(Job.updated_at_epoch.desc(), Job.id.desc())
                     .limit(FINISHED_JOB_LIMIT)
                 )
             ).all()
-            total_finished = (
+            state_totals: dict[str, int] = {}
+            for job_state, count in (
                 await session.execute(
-                    select(func.count())
-                    .select_from(Job)
+                    select(Job.state, func.count())
                     .join(latest_ids, Job.id == latest_ids.c.max_id)
-                    .where(Job.state == "finished")
+                    .group_by(Job.state)
                 )
-            ).scalar_one()
+            ).all():
+                state_totals[str(job_state)] = int(count)
             worker_rows = (await session.execute(select(Worker))).scalars().all()
             worker_names: dict[int, str] = {worker.id: worker.name for worker in worker_rows}
             contracts: list[JobContract] = []
-            for job, media in sorted(
-                [*active_rows, *finished_rows],
-                key=lambda pair: pair[0].id,
-                reverse=True,
-            ):
+            for job, media in [
+                *active_rows,
+                *queued_rows,
+                *errored_rows,
+                *finished_rows,
+            ]:
                 contracts.append(
                     JobContract(
                         id=job.id,
@@ -117,7 +139,9 @@ class StatsService:
             generated_at=datetime.now(timezone.utc),
             transfer_limit_kbps=self.limiter.limit_kbps,
             jobs=contracts,
-            total_finished_jobs=total_finished,
+            total_finished_jobs=state_totals.get("finished", 0),
+            total_queued_jobs=state_totals.get("queued", 0) + state_totals.get("pending", 0),
+            total_errored_jobs=state_totals.get("failed", 0) + state_totals.get("blocked", 0),
             workers=[
                 self.worker_pool.contract(runtime)
                 for runtime in self.state.workers.values()

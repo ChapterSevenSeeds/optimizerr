@@ -393,7 +393,7 @@ def test_e2e_library_vanishing_at_publish_postpones_and_recovers(
             return jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {})
 
         wait_until(
-            lambda: moved["done"] and movie().get("state") == "pending",
+            lambda: moved["done"] and movie().get("state") == "downloading",
             timeout=60,
             description="completion postponed while library unavailable",
         )
@@ -450,7 +450,6 @@ def test_api_storage_validation_and_lifecycle(tmp_path: Path) -> None:
         assert httpx.put(
             f"{server_url}/api/output-directory", json={"path": str(stack.library)}
         ).status_code == 422
-        assert not (stack.output_dir / ".optimizerr-output").exists()
         saved = httpx.put(
             f"{server_url}/api/output-directory", json={"path": str(stack.output_dir)}
         )
@@ -460,8 +459,16 @@ def test_api_storage_validation_and_lifecycle(tmp_path: Path) -> None:
             "configured": True,
             "available": True,
         }
-        assert (stack.output_dir / ".optimizerr-output").is_file()
+        # No marker files are written; access to the directory is the operator's
+        # responsibility.
+        assert not (stack.output_dir / ".optimizerr-output").exists()
         assert httpx.get(f"{server_url}/api/output-directory").json()["available"] is True
+        assert (
+            httpx.put(
+                f"{server_url}/api/output-directory", json={"path": str(tmp_path / "gone")}
+            ).status_code
+            == 422
+        )
 
         assert httpx.delete(f"{server_url}/api/libraries/{library['id']}").status_code == 204
         remaining = httpx.get(f"{server_url}/api/libraries").json()
@@ -949,5 +956,633 @@ def test_server_rejects_cross_origin_mutations(tmp_path: Path) -> None:
             f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}
         ).status_code == 200
         assert httpx.get(f"{server_url}/api/settings").status_code == 200
+    finally:
+        stack.stop_all()
+
+
+# --------------------------------------------------- second review regressions
+
+
+def test_api_storage_concurrent_overlaps_and_unavailable_resave(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    stack = Stack(tmp_path)
+    try:
+        server_url = stack.start_server(configure=False)
+        parent = tmp_path / "media" / "Movies"
+        nested = parent / "Nested"
+        nested.mkdir(parents=True)
+
+        def post_library(path: Path, name: str) -> int:
+            return httpx.post(
+                f"{server_url}/api/libraries",
+                json={"path": str(path), "name": name},
+                timeout=10,
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = sorted(
+                pool.map(lambda args: post_library(*args), [(parent, "Parent"), (nested, "Nested")])
+            )
+        assert statuses == [201, 422], statuses
+        assert len(httpx.get(f"{server_url}/api/libraries").json()) == 1
+
+        out_root = tmp_path / "out-root"
+        inner = out_root / "Inner"
+        inner.mkdir(parents=True)
+
+        def put_output() -> int:
+            return httpx.put(
+                f"{server_url}/api/output-directory",
+                json={"path": str(out_root)},
+                timeout=10,
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_out = pool.submit(put_output)
+            f_inner = pool.submit(post_library, inner, "Inner")
+            out_status, inner_status = f_out.result(), f_inner.result()
+        combined = sorted([out_status, inner_status])
+        assert combined[1] == 422, combined
+        assert combined[0] in (200, 201), combined
+
+        saved = tmp_path / "saved-out"
+        saved.mkdir()
+        assert httpx.put(
+            f"{server_url}/api/output-directory", json={"path": str(saved)}, timeout=10
+        ).status_code == 200
+        hidden = tmp_path / "saved-out-hidden"
+        saved.rename(hidden)
+        # Re-saving an unavailable path is rejected and does not recreate it.
+        assert httpx.put(
+            f"{server_url}/api/output-directory", json={"path": str(saved)}, timeout=10
+        ).status_code == 422
+        assert not saved.exists()
+        assert list(tmp_path.rglob(".optimizerr-output")) == []
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_foreign_empty_file_blocks_publish_without_failure(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        original_complete = orchestrator.jobs.complete
+        created = {"done": False}
+
+        async def complete_with_empty_target(info, size, pending):
+            target = Path(info.output_path)
+            if not created["done"]:
+                created["done"] = True
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"")
+            return await original_complete(info, size, pending)
+
+        orchestrator.jobs.complete = complete_with_empty_target  # type: ignore[method-assign]
+        output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "blocked",
+            timeout=60,
+            description="empty foreign file blocks publish",
+        )
+        assert output.is_file() and output.stat().st_size == 0
+        row = _job_rows(stack)[0]
+        assert row[3] == "blocked" and row[4] == 0
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_leftover_placeholder_is_not_adopted(tmp_path: Path, video_4k_sdr: Path) -> None:
+    from optimizerr.server.filesystem import PLACEHOLDER_PREFIX
+
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
+        output.parent.mkdir(parents=True)
+        output.write_text(f"{PLACEHOLDER_PREFIX}{'a' * 32}", encoding="ascii")
+        ensure_newer(output, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="placeholder replaced by a real output",
+        )
+        assert_optimized_output(output)
+        rows = _job_rows(stack)
+        assert [row[3] for row in rows] == ["finished"]
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_recovery_does_not_publish_from_deleted_source(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        source = copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        # Keep the library non-empty (with a non-video file) so the mount guard
+        # does not treat the deletion as an unavailable share.
+        (stack.library / "keep.txt").write_text("x", encoding="utf-8")
+        server_url = stack.start_server(scan_interval_seconds=1)
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        registered = stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="first finish",
+        )
+        output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
+        old_bytes = output.read_bytes()
+        stack.stop_server()
+        attempt = "c" * 32
+        pending = output.with_name(f"{output.name}.{attempt}.pending")
+        pending.write_bytes(old_bytes)
+        output.unlink()
+        source.unlink()
+        connection = sqlite3.connect(stack.data_dir / "optimizerr.db")
+        try:
+            connection.execute(
+                "UPDATE jobs SET state = 'downloading', attempt_id = ?, worker_id = ?, "
+                "owns_output = 0, publish_size_bytes = ? WHERE id = 1",
+                (attempt, registered["id"], len(old_bytes)),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        restarted = stack.start_server(scan_interval_seconds=1)
+        wait_until(
+            lambda: _job_rows(stack)[0][3] == "cancelled",
+            timeout=20,
+            description="deleted source job cancelled",
+        )
+        assert not output.exists()
+        assert jobs_by_name(fetch_stats(restarted)).get("Movie.mkv", {}) == {}
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_recovery_does_not_publish_for_changed_source(
+    tmp_path: Path, video_4k_sdr: Path, video_4k_long: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        source = copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server(scan_interval_seconds=1)
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        registered = stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="first finish",
+        )
+        output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
+        old_bytes = output.read_bytes()
+        stack.stop_server()
+        attempt = "d" * 32
+        pending = output.with_name(f"{output.name}.{attempt}.pending")
+        pending.write_bytes(old_bytes)
+        output.unlink()
+        copy_file(video_4k_long, source)
+        connection = sqlite3.connect(stack.data_dir / "optimizerr.db")
+        try:
+            connection.execute(
+                "UPDATE jobs SET state = 'downloading', attempt_id = ?, worker_id = ?, "
+                "owns_output = 0, publish_size_bytes = ? WHERE id = 1",
+                (attempt, registered["id"], len(old_bytes)),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        restarted = stack.start_server(scan_interval_seconds=1)
+        wait_until(
+            lambda: _job_rows(stack)[0][3] == "cancelled",
+            timeout=20,
+            description="changed source job cancelled",
+        )
+        connection = sqlite3.connect(stack.data_dir / "optimizerr.db")
+        try:
+            error = connection.execute(
+                "SELECT error_string FROM jobs WHERE id = 1"
+            ).fetchone()
+        finally:
+            connection.close()
+        assert error == ("Source changed",)
+        # The old result was not published; the replacement job finishes later.
+        wait_until(
+            lambda: any(
+                row[0] == "Movie.mkv" and row[3] == "finished" and row[1] != 1
+                for row in _job_rows(stack)
+            ),
+            timeout=90,
+            description="replacement finished",
+        )
+        assert_optimized_output(output)
+        assert jobs_by_name(fetch_stats(restarted)).get("Movie.mkv", {}).get("id") != 1
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_publish_intent_survives_unavailable_output_directory(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server(scan_interval_seconds=1)
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        registered = stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="first finish",
+        )
+        output = stack.output_dir / "Movies" / "Movie - 1080p.mp4"
+        old_bytes = output.read_bytes()
+        stack.stop_server()
+        attempt = "e" * 32
+        pending = output.with_name(f"{output.name}.{attempt}.pending")
+        pending.write_bytes(old_bytes)
+        output.unlink()
+        connection = sqlite3.connect(stack.data_dir / "optimizerr.db")
+        try:
+            connection.execute(
+                "UPDATE jobs SET state = 'downloading', attempt_id = ?, worker_id = ?, "
+                "owns_output = 0, publish_size_bytes = ? WHERE id = 1",
+                (attempt, registered["id"], len(old_bytes)),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        hidden = tmp_path / "output-unmounted"
+        stack.output_dir.rename(hidden)
+        stack.start_server(scan_interval_seconds=1)
+        try:
+            time.sleep(2.5)
+            connection = sqlite3.connect(stack.data_dir / "optimizerr.db")
+            try:
+                row = connection.execute(
+                    "SELECT state, publish_size_bytes FROM jobs WHERE id = 1"
+                ).fetchone()
+            finally:
+                connection.close()
+            assert row == ("downloading", len(old_bytes))
+            # The pending file moved with the directory and must not have been
+            # published while the directory was unavailable.
+            hidden_pending = hidden / pending.relative_to(stack.output_dir)
+            assert hidden_pending.exists() and not output.exists()
+            hidden.rename(stack.output_dir)
+
+            def intent_cleared() -> bool:
+                connection = sqlite3.connect(stack.data_dir / "optimizerr.db")
+                try:
+                    value = connection.execute(
+                        "SELECT publish_size_bytes FROM jobs WHERE id = 1"
+                    ).fetchone()
+                finally:
+                    connection.close()
+                return value is not None and value[0] is None
+
+            wait_until(intent_cleared, timeout=20, description="intent resolved after storage returns")
+            assert not output.exists()
+        finally:
+            stack.stop_server()
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_output_dir_change_before_complete_does_not_publish_old(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        new_output = tmp_path / "output2"
+        new_output.mkdir()
+        original_complete = orchestrator.jobs.complete
+        switched = {"done": False}
+
+        async def complete_after_switch(info, size, pending):
+            if not switched["done"]:
+                switched["done"] = True
+                await orchestrator.set_output_dir(str(new_output))
+            return await original_complete(info, size, pending)
+
+        orchestrator.jobs.complete = complete_after_switch  # type: ignore[method-assign]
+
+        def finished_new() -> bool:
+            current = jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {})
+            return (
+                current.get("state") == "finished"
+                and current.get("output_path", "").startswith(str(new_output))
+            )
+
+        wait_until(finished_new, timeout=90, description="finished in new output directory")
+        assert not (stack.output_dir / "Movies" / "Movie - 1080p.mp4").exists()
+        assert_optimized_output(new_output / "Movies" / "Movie - 1080p.mp4")
+        rows = _job_rows(stack)
+        assert rows[0][3] == "cancelled" and rows[-1][3] == "finished"
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_output_outage_during_download_keeps_single_transcode(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        transfer = orchestrator.jobs.runner.result_transfer
+        original_download = transfer.download
+        hidden = tmp_path / "output-hidden"
+        hid = {"done": False}
+
+        async def download_with_outage(info, size, **kwargs):
+            if not hid["done"]:
+                hid["done"] = True
+                stack.output_dir.rename(hidden)
+
+                async def restore() -> None:
+                    await asyncio.sleep(1.5)
+                    hidden.rename(stack.output_dir)
+
+                asyncio.create_task(restore())
+            return await original_download(info, size, **kwargs)
+
+        transfer.download = download_with_outage  # type: ignore[method-assign]
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="finished after output outage during download",
+        )
+        rows = _job_rows(stack)
+        assert [row[3] for row in rows] == ["finished"]
+        assert rows[0][4] == 0
+        assert_optimized_output(stack.output_dir / "Movies" / "Movie - 1080p.mp4")
+        assert not hidden.exists()
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_output_outage_at_publish_keeps_single_transcode(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        original_complete = orchestrator.jobs.complete
+        hidden = tmp_path / "output-hidden"
+        hid = {"done": False}
+
+        def restore_later() -> None:
+            hidden.rename(stack.output_dir)
+
+        async def complete_with_outage(info, size, pending):
+            if not hid["done"]:
+                hid["done"] = True
+                stack.output_dir.rename(hidden)
+                asyncio.get_running_loop().call_later(1.5, restore_later)
+            return await original_complete(info, size, pending)
+
+        orchestrator.jobs.complete = complete_with_outage  # type: ignore[method-assign]
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="finished after output outage at publish",
+        )
+        rows = _job_rows(stack)
+        assert [row[3] for row in rows] == ["finished"]
+        assert rows[0][4] == 0
+        assert_optimized_output(stack.output_dir / "Movies" / "Movie - 1080p.mp4")
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_worker_delete_does_not_dispatch_during_detachment(
+    tmp_path: Path, video_4k_long: Path, video_4k_sdr: Path
+) -> None:
+    import threading
+
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_long, stack.library / "Active.mkv")
+        copy_file(video_4k_sdr, stack.library / "Waiting.mkv")
+        server_url = stack.start_server(settle_seconds=0.4)
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        registered = stack.register_worker("w1")
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        original_delete = orchestrator.client.delete_job
+        speed = {"slow": True}
+
+        async def slow_delete(url: str, api_key: str, attempt_id: str) -> None:
+            if speed["slow"]:
+                speed["slow"] = False
+                await asyncio.sleep(1.5)
+            await original_delete(url, api_key, attempt_id)
+
+        orchestrator.client.delete_job = slow_delete  # type: ignore[method-assign]
+
+        def active() -> dict:
+            return jobs_by_name(fetch_stats(server_url)).get("Active.mkv", {})
+
+        def waiting() -> dict:
+            return jobs_by_name(fetch_stats(server_url)).get("Waiting.mkv", {})
+
+        wait_until(
+            lambda: active().get("state") in ("uploading", "transcoding")
+            and waiting().get("state") == "queued",
+            timeout=30,
+            description="one active and one queued",
+        )
+        result: dict[str, int] = {}
+
+        def delete_worker() -> None:
+            result["status"] = httpx.delete(
+                f"{server_url}/api/workers/{registered['id']}", timeout=10
+            ).status_code
+
+        thread = threading.Thread(target=delete_worker)
+        thread.start()
+        # While detachment waits for the old worker to delete its job, the
+        # scheduler must not assign the queued job to the worker being removed.
+        time.sleep(0.6)
+        assert waiting().get("state") in ("queued", "pending"), waiting()
+        assert active().get("worker_id") in (registered["id"], None)
+        thread.join(timeout=10)
+        assert result.get("status") == 204
+        assert httpx.get(f"{server_url}/api/workers").json() == []
+        wait_until(
+            lambda: waiting().get("state") in ("queued", "pending"),
+            timeout=5,
+            description="waiting job has no worker",
+        )
+        assert waiting().get("worker_id") is None
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_failed_worker_update_clears_updating_flag(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        stack.start_worker("w1")
+        registered = stack.register_worker("w1")
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        wait_until(
+            lambda: orchestrator.state.workers[registered["id"]].online,
+            timeout=15,
+            description="worker online",
+        )
+        response = httpx.patch(
+            f"{server_url}/api/workers/{registered['id']}", json={"url": "ftp://bad"}
+        )
+        assert response.status_code == 422
+        assert orchestrator.state.workers[registered["id"]].updating is False
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="worker still dispatchable after failed update",
+        )
+        assert_optimized_output(stack.output_dir / "Movies" / "Movie - 1080p.mp4")
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_commit_failure_after_publish_move_recovers_as_finished(
+    tmp_path: Path, video_4k_sdr: Path
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from optimizerr.db.models import Job
+
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        assert stack.server is not None
+        orchestrator = stack.server.app.state.orchestrator
+        original_session = orchestrator.db.session
+        failed = {"done": False}
+
+        class FlakySession:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            async def commit(self) -> None:
+                if not failed["done"]:
+                    for obj in self._inner.dirty:
+                        if isinstance(obj, Job) and obj.state == "finished":
+                            failed["done"] = True
+                            raise RuntimeError("simulated commit failure")
+                await self._inner.commit()
+
+        @asynccontextmanager
+        async def flaky_sessions():
+            async with original_session() as inner:
+                yield FlakySession(inner)
+
+        orchestrator.db.session = flaky_sessions  # type: ignore[method-assign]
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="finished after publish commit failure",
+        )
+        assert failed["done"] is True
+        rows = _job_rows(stack)
+        assert [row[3] for row in rows] == ["finished"]
+        assert rows[0][4] == 0
+        assert_optimized_output(stack.output_dir / "Movies" / "Movie - 1080p.mp4")
+    finally:
+        stack.stop_all()
+
+
+def test_e2e_worker_disk_full_requeues_without_consuming_retry(
+    tmp_path: Path, video_4k_sdr: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    from optimizerr.worker.job import WorkerJobRuntime
+
+    original_append = WorkerJobRuntime.append_source_chunk
+    calls = {"count": 0}
+
+    def fail_once_append(self: WorkerJobRuntime, offset: int, data: bytes) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        original_append(self, offset, data)
+
+    monkeypatch.setattr(WorkerJobRuntime, "append_source_chunk", fail_once_append)
+    stack = Stack(tmp_path)
+    try:
+        copy_file(video_4k_sdr, stack.library / "Movie.mkv")
+        server_url = stack.start_server()
+        httpx.put(f"{server_url}/api/settings", json={"transfer_limit_kbps": 0}).raise_for_status()
+        stack.start_worker("w1")
+        stack.register_worker("w1")
+        wait_until(
+            lambda: jobs_by_name(fetch_stats(server_url)).get("Movie.mkv", {}).get("state")
+            == "finished",
+            timeout=60,
+            description="finished after one disk-full requeue",
+        )
+        rows = _job_rows(stack)
+        assert [row[3] for row in rows] == ["finished"]
+        assert rows[0][4] == 0
+        assert_optimized_output(stack.output_dir / "Movies" / "Movie - 1080p.mp4")
     finally:
         stack.stop_all()

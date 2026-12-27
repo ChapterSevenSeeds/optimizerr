@@ -5,7 +5,7 @@ import logging
 
 from optimizerr.shared.media import build_ffmpeg_command
 from optimizerr.shared.progress import FfmpegProgressParser, progress_contract
-from optimizerr.worker.job import WorkerJobRuntime
+from optimizerr.worker.job import WorkerJobRuntime, fsync_path
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
@@ -74,6 +74,7 @@ class Transcoder:
             result_temp = job.result_temp_path
             if not result_temp.is_file():
                 raise RuntimeError("ffmpeg exited successfully but produced no output")
+            fsync_path(result_temp)
             result_temp.replace(job.result_path)
             job.state = "transcoded"
             job.result_size_bytes = job.result_path.stat().st_size

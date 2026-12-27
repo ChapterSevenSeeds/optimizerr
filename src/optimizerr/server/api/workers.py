@@ -78,28 +78,26 @@ async def update_worker(
     db: DatabaseManager = Depends(get_db),
     orchestrator: Orchestrator = Depends(get_orchestrator),
 ) -> WorkerContract:
-    async with db.session() as session:
-        worker = await session.get(Worker, worker_id)
-        if worker is None:
-            raise HTTPException(status_code=404, detail="Worker not found")
-        new_url = validate_worker_url(payload.url) if payload.url is not None else worker.url
-        new_key = (
-            payload.api_key.strip()
-            if payload.api_key is not None and payload.api_key.strip()
-            else worker.api_key
-        )
-        connection_changed = new_url != worker.url or new_key != worker.api_key
-
-    if connection_changed:
-        # Stop dispatching and release active work through the old connection
-        # BEFORE the new URL/key reach the database, since the health loop polls
-        # from the database every cycle.
-        await orchestrator.begin_worker_connection_change(worker_id)
-    try:
+    async with orchestrator.worker_change(worker_id):
         async with db.session() as session:
             worker = await session.get(Worker, worker_id)
             if worker is None:
                 raise HTTPException(status_code=404, detail="Worker not found")
+            new_url = (
+                validate_worker_url(payload.url) if payload.url is not None else worker.url
+            )
+            new_key = (
+                payload.api_key.strip()
+                if payload.api_key is not None and payload.api_key.strip()
+                else worker.api_key
+            )
+            connection_changed = new_url != worker.url or new_key != worker.api_key
+            if connection_changed:
+                # Release active work through the old connection while dispatch
+                # stays paused, before the new URL/key reach the database.
+                await orchestrator.jobs.release_worker_attempts(
+                    worker_id, f"Worker {worker.name} connection settings changed"
+                )
             if payload.name is not None:
                 worker.name = payload.name.strip()
             if payload.url is not None:
@@ -109,11 +107,6 @@ async def update_worker(
             if payload.enabled is not None:
                 worker.enabled = payload.enabled
             await session.commit()
-    finally:
-        if connection_changed:
-            await orchestrator.finish_worker_connection_change(worker_id)
-        else:
-            await orchestrator.sync_workers_from_db()
     runtime = orchestrator.workers.get(worker_id)
     if runtime is None:
         raise HTTPException(status_code=404, detail="Worker not found")
@@ -130,17 +123,17 @@ async def delete_worker(
     db: DatabaseManager = Depends(get_db),
     orchestrator: Orchestrator = Depends(get_orchestrator),
 ) -> Response:
-    async with db.session() as session:
-        worker = await session.get(Worker, worker_id)
-        if worker is None:
-            raise HTTPException(status_code=404, detail="Worker not found")
-    await orchestrator.detach_worker(worker_id)
-    async with db.session() as session:
-        worker = await session.get(Worker, worker_id)
-        if worker is not None:
-            await session.delete(worker)
-            await session.commit()
-    await orchestrator.sync_workers_from_db()
+    async with orchestrator.worker_change(worker_id):
+        async with db.session() as session:
+            worker = await session.get(Worker, worker_id)
+            if worker is None:
+                raise HTTPException(status_code=404, detail="Worker not found")
+        await orchestrator.detach_worker(worker_id)
+        async with db.session() as session:
+            worker = await session.get(Worker, worker_id)
+            if worker is not None:
+                await session.delete(worker)
+                await session.commit()
     return Response(status_code=204)
 
 

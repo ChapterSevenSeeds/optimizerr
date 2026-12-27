@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -80,28 +81,45 @@ class WorkerJobRuntime:
             "updated_at": time.time(),
         }
         temp = self.manifest_path.with_suffix(".json.tmp")
-        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with temp.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
         temp.replace(self.manifest_path)
 
     def append_source_chunk(self, offset: int, data: bytes) -> None:
-        mode = "r+b" if self.source_path.exists() else "w+b"
+        exists = self.source_path.exists()
+        if not exists and offset != 0:
+            raise FileNotFoundError(self.source_path)
+        mode = "r+b" if exists else "w+b"
         with self.source_path.open(mode) as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if offset > size:
+                raise OSError(f"Source offset {offset} is beyond written size {size}")
             handle.seek(offset)
             handle.truncate(offset)
             handle.write(data)
             handle.flush()
-        if not data:
-            self.source_path.touch()
+            os.fsync(handle.fileno())
+
+
+def fsync_path(path: Path) -> None:
+    with path.open("r+b") as handle:
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def load_job_manifest(directory: Path) -> WorkerJobRuntime:
     data = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     spec = WorkerJobSpec.model_validate(data["spec"])
+    received = data.get("received_bytes", 0)
     return WorkerJobRuntime(
         attempt_id=str(data["attempt_id"]),
         spec=spec,
         directory=directory,
         state=data.get("state", "receiving"),
+        received_bytes=int(received) if isinstance(received, int) else 0,
         error_string=data.get("error_string"),
         result_size_bytes=data.get("result_size_bytes"),
     )

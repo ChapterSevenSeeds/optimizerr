@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 from sqlalchemy.exc import IntegrityError
@@ -15,14 +16,17 @@ from optimizerr.server.notifications import NotificationService
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.server.state import RuntimeState, WorkerRuntime
 from optimizerr.server.stats_service import StatsService
-from optimizerr.server.storage import LibraryInfo, StorageConfig
+from optimizerr.server.storage import (
+    LibraryInfo,
+    StorageConfig,
+    StorageError,
+    check_directory,
+    paths_overlap,
+    validate_library_name,
+)
 from optimizerr.server.worker_client import WorkerClient
 from optimizerr.server.worker_pool import WorkerPool
 from optimizerr.shared.models import StatsResponseContract, WorkerContract
-
-
-class LibraryNameConflict(Exception):
-    """A library with the same name already exists."""
 
 
 class Orchestrator:
@@ -63,6 +67,8 @@ class Orchestrator:
             settings, db, self.state, self.storage, self.jobs
         )
         self.stats_service = StatsService(db, self.state, limiter, self.worker_pool)
+        self.storage_lock = asyncio.Lock()
+        self.worker_change_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
 
     @property
@@ -103,28 +109,25 @@ class Orchestrator:
     async def detach_worker(self, worker_id: int) -> None:
         await self.jobs.worker_removed(worker_id)
 
-    async def begin_worker_connection_change(self, worker_id: int) -> None:
-        """Pause dispatches and finish active work through the old connection."""
-        runtime = self.state.workers.get(worker_id)
-        if runtime is None:
-            return
-        runtime.updating = True
-        await self.jobs.release_worker_attempts(
-            worker_id, f"Worker {runtime.name} connection settings changed"
-        )
-
-    async def finish_worker_connection_change(self, worker_id: int) -> None:
-        runtime = self.state.workers.get(worker_id)
-        if runtime is not None:
-            runtime.online = False
-            runtime.status = None
-            runtime.last_ok = None
-            runtime.last_seen_at = None
-            runtime.protocol_ok = None
-            runtime.last_error = None
-            runtime.updating = False
-        await self.worker_pool.sync_from_db()
-        self.jobs.wake()
+    @contextlib.asynccontextmanager
+    async def worker_change(self, worker_id: int) -> AsyncIterator[None]:
+        """Serialize worker edits and keep the worker undispatchable throughout."""
+        async with self.worker_change_lock:
+            async with self.state.state_lock:
+                runtime = self.state.workers.get(worker_id)
+                if runtime is not None:
+                    runtime.updating = True
+            try:
+                yield
+            finally:
+                try:
+                    await self.worker_pool.sync_from_db()
+                finally:
+                    async with self.state.state_lock:
+                        runtime = self.state.workers.get(worker_id)
+                        if runtime is not None:
+                            runtime.updating = False
+                    self.jobs.wake()
 
     async def retry_job(self, job_id: int) -> bool:
         return await self.jobs.retry_job(job_id)
@@ -132,27 +135,52 @@ class Orchestrator:
     async def scan_once(self) -> int:
         return await self.scanner.scan_once()
 
-    async def add_library(self, name: str, path: Path) -> LibraryInfo:
-        async with self.state.state_lock:
-            async with self.db.session() as session:
-                row = Library(name=name, path=str(path))
-                session.add(row)
-                try:
-                    await session.commit()
-                except IntegrityError as exc:
-                    raise LibraryNameConflict(str(exc)) from exc
-                await session.refresh(row)
-                info = LibraryInfo(id=row.id, name=row.name, path=Path(row.path))
-            self.storage.libraries[info.id] = info
+    async def add_library(self, raw_path: str, raw_name: str | None) -> LibraryInfo:
+        async with self.storage_lock:
+            resolved = await asyncio.to_thread(check_directory, raw_path, "Library path")
+            name = validate_library_name(raw_name, resolved)
+            existing = list(self.storage.libraries.values())
+            if any(info.name.casefold() == name.casefold() for info in existing):
+                raise StorageError(f"A library named '{name}' already exists")
+            for info in existing:
+                if paths_overlap(resolved, info.path):
+                    raise StorageError(f"Library path overlaps library '{info.name}'")
+            output_dir = self.storage.output_dir
+            if output_dir is not None and paths_overlap(resolved, output_dir):
+                raise StorageError("Library path must not overlap the output directory")
+            async with self.state.state_lock:
+                async with self.db.session() as session:
+                    row = Library(name=name, path=str(resolved))
+                    session.add(row)
+                    try:
+                        await session.commit()
+                    except IntegrityError as exc:
+                        raise StorageError(f"A library named '{name}' already exists") from exc
+                    await session.refresh(row)
+                    info = LibraryInfo(id=row.id, name=row.name, path=Path(row.path))
+                self.storage.libraries[info.id] = info
         self.scanner.request_scan()
         self.jobs.wake()
         return info
 
     async def remove_library(self, library_id: int) -> bool:
-        return await self.jobs.remove_library(library_id)
+        async with self.storage_lock:
+            return await self.jobs.remove_library(library_id)
 
-    async def set_output_dir(self, path: Path) -> None:
-        await self.jobs.change_output_dir(path)
+    async def set_output_dir(self, raw_path: str) -> Path:
+        async with self.storage_lock:
+            resolved = await asyncio.to_thread(
+                check_directory, raw_path, "Output directory", writable=True
+            )
+            for info in self.storage.libraries.values():
+                if paths_overlap(resolved, info.path):
+                    raise StorageError(
+                        f"Output directory must not overlap library '{info.name}'"
+                    )
+            if self.storage.output_dir == resolved:
+                return resolved
+            await self.jobs.change_output_dir(resolved)
+            return resolved
 
     def worker_contract(self, runtime: WorkerRuntime) -> WorkerContract:
         return self.worker_pool.contract(runtime)
