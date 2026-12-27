@@ -15,18 +15,36 @@ export default function WorkersPage() {
     mutationFn: ({ id, name, url, enabled }: WorkerInfo) =>
       api.updateWorker(id, { name, url, enabled: !enabled }),
   });
+  const pause = useMutation({
+    mutationFn: ({ id, paused }: WorkerInfo) => (paused ? api.resumeWorker(id) : api.pauseWorker(id)),
+  });
   const remove = useMutation({ mutationFn: (worker: WorkerInfo) => api.deleteWorker(worker.id) });
 
   return (
     <Stack>
       <WorkerForm key={editing?.id} editing={editing} onDone={() => setEditing(null)} />
-      <ErrorAlert error={workers.error ?? toggle.error ?? remove.error} />
+      <ErrorAlert error={workers.error ?? pause.error ?? toggle.error ?? remove.error} />
       {workers.data?.map((worker) => (
         <Card key={worker.id} withBorder data-testid={`worker-${worker.id}`}>
           <Group justify="space-between" align="flex-start">
             <WorkerStatus worker={worker} />
             <Group gap="xs">
-              <Button size="xs" variant="light" onClick={() => toggle.mutate(worker)}>
+              {worker.enabled && (
+                <Button
+                  size="xs"
+                  variant="light"
+                  title={worker.paused ? undefined : "Finish the current file, then take no new ones"}
+                  onClick={() => pause.mutate(worker)}
+                >
+                  {worker.paused ? "Resume" : "Pause"}
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="light"
+                title={worker.enabled ? "Stop now and put the current file back in the queue" : undefined}
+                onClick={() => toggle.mutate(worker)}
+              >
                 {worker.enabled ? "Disable" : "Enable"}
               </Button>
               <Button size="xs" variant="light" onClick={() => setEditing(worker)}>
@@ -69,18 +87,21 @@ function WorkerForm({ editing, onDone }: { editing: WorkerInfo | null; onDone: (
         <Group align="flex-end">
           <TextInput
             label="Name"
+            style={{ flex: "1 1 200px" }}
             placeholder="Basement PC"
             value={name}
             onChange={(event) => setName(event.currentTarget.value)}
           />
           <TextInput
             label="URL"
+            style={{ flex: "2 1 280px" }}
             placeholder="http://192.168.1.50:8081"
             value={url}
             onChange={(event) => setUrl(event.currentTarget.value)}
           />
           <TextInput
             label="API key"
+            style={{ flex: "1 1 200px" }}
             type="password"
             placeholder={editing ? "Unchanged" : "The worker_api_key"}
             value={apiKey}

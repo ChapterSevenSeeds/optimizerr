@@ -14,10 +14,12 @@ class FileVersion(BaseModel):
     file_id: int
     size_bytes: int
     mtime_ns: int
+    name: str
 
 
 class WorkerJob(BaseModel):
     file: FileVersion
+    # A worker can already be transcoding while it still receives the file.
     state: Literal["receiving", "transcoding", "finished", "failed"]
     received_bytes: int
     result_bytes: int

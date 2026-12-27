@@ -1,50 +1,52 @@
 from __future__ import annotations
 
 import asyncio
+import time
+
+# How much time a transfer that fell behind may catch up on.
+CATCH_UP_SECONDS = 0.1
 
 
 class TransferRateLimiter:
-    """A single global token bucket shared by all server <-> worker transfers.
+    """One speed limit shared by all server <-> worker transfers. 0 means unlimited.
 
-    Transfers take turns in FIFO order. Each `acquire(n)` waits until the bytes
-    it is about to send/receive have been paid for at the current rate, so the
-    long-run rate of all concurrent callers never exceeds the budget. A live
-    rate change wakes waiters immediately and they recompute from the bytes
-    still owed, instead of sleeping for their previously calculated delay.
+    Every piece is paid for with credit, which grows at the speed of the limit. A piece
+    may bring the credit below zero, and then the next piece waits until that is paid
+    off. Waits always take a bit too long, and the credit earned in that time makes up
+    for it, so transfers really reach the limit.
     """
 
     def __init__(self, limit_kbps: int) -> None:
-        self._limit_kbps = max(0, int(limit_kbps))
+        self._bytes_per_second = limit_kbps * 1024
+        self._credit = 0.0
+        self._updated = time.monotonic()
         self._turn = asyncio.Lock()
         self._changed = asyncio.Event()
 
-    @property
-    def limit_kbps(self) -> int:
-        return self._limit_kbps
-
     async def set_limit_kbps(self, limit_kbps: int) -> None:
-        self._limit_kbps = max(0, int(limit_kbps))
-        changed = self._changed
-        self._changed = asyncio.Event()
-        changed.set()
+        self._earn()
+        self._bytes_per_second = limit_kbps * 1024
+        self._changed.set()
 
     async def acquire(self, num_bytes: int) -> None:
-        if num_bytes <= 0:
-            return
-        loop = asyncio.get_running_loop()
         async with self._turn:
-            remaining = float(num_bytes)
-            while remaining > 0:
-                rate = self._limit_kbps * 1024.0
-                if rate <= 0:
+            while self._bytes_per_second > 0:
+                self._earn()
+                if self._credit >= 0:
+                    self._credit -= num_bytes
                     return
-                changed = self._changed
-                started = loop.time()
+                self._changed.clear()
                 try:
-                    await asyncio.wait_for(changed.wait(), timeout=remaining / rate)
-                except asyncio.TimeoutError:
-                    if not changed.is_set():
-                        return
-                # Either the wait elapsed or the rate changed; subtract the bytes
-                # paid for during that time and recompute the remainder.
-                remaining -= (loop.time() - started) * rate
+                    await asyncio.wait_for(
+                        self._changed.wait(), timeout=-self._credit / self._bytes_per_second
+                    )
+                except TimeoutError:
+                    pass
+
+    def _earn(self) -> None:
+        now = time.monotonic()
+        self._credit = min(
+            self._credit + (now - self._updated) * self._bytes_per_second,
+            self._bytes_per_second * CATCH_UP_SECONDS,
+        )
+        self._updated = now

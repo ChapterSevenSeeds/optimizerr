@@ -30,9 +30,12 @@ export default function WorkerStatus({ worker }: { worker: WorkerInfo }) {
   );
 }
 
-function getState({ enabled, online, error }: WorkerInfo): [label: string, color: string] {
+function getState({ enabled, paused, online, error, job }: WorkerInfo): [label: string, color: string] {
   if (!enabled) {
     return ["Disabled", "gray"];
+  }
+  if (online && paused) {
+    return [job ? "Pausing after this file" : "Paused", "orange"];
   }
   if (online) {
     return ["Online", "green"];

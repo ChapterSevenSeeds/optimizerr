@@ -13,6 +13,7 @@ import httpx
 import pytest
 from websockets.sync.client import connect
 
+from optimizerr.media import probe
 from optimizerr.server import worker_connection, worker_pool
 from optimizerr.server.api import media_files
 from optimizerr.server.notifications import NotificationService
@@ -52,6 +53,27 @@ def test_optimizes_4k_and_leaves_the_rest_alone(
         "Small.mp4": [],
     }.items():
         assert [title for title, body in sent if name in body] == titles
+
+
+def test_transcodes_during_the_upload_when_the_file_allows_it(
+    stack: Stack, video_4k_long: Path, video_4k_long_mp4: Path
+) -> None:
+    stack.change_settings(transfer_limit_kbps=video_4k_long.stat().st_size // 1024 // 5)
+    stack.add_library()
+    stack.add_worker()
+    for source, step in (
+        (video_4k_long, "Uploading and transcoding"),
+        (video_4k_long_mp4, "Uploading to worker"),
+    ):
+        shutil.copy(source, stack.library / source.name)
+        stack.wait_for_step("Uploading to worker")
+        wait_until(lambda: worker_job(stack)["received_bytes"] > 0.8 * source.stat().st_size, "80%")
+        assert stack.current_step() == step
+        stack.wait_for("finished", source.name)
+        result = stack.output / "Movies" / f"{source.stem} - 1080p.mp4"
+        assert_optimized(result)
+        assert probe(result).duration_seconds == pytest.approx(40, abs=0.5)
+        result.unlink()
 
 
 def test_changed_file_is_processed_again_but_deleted_output_is_not(
@@ -108,6 +130,7 @@ def test_files_are_split_into_pages(
 
     wait_until(lambda: page(1)["total"] == 3, "all files to be queued")
     assert page(1)["pages"] == 2
+    assert page(1)["files"][0]["size_bytes"] == video_4k.stat().st_size
     assert [len(page(number)["files"]) for number in (1, 2, 3)] == [2, 1, 0]
     names = [Path(file["path"]).name for file in page(1)["files"] + page(2)["files"]]
     assert sorted(names) == ["A.mkv", "B.mkv", "C.mkv"]
@@ -233,6 +256,27 @@ def test_disabling_a_worker_requeues_its_file(
     stack.wait_for("finished", "Movie.mkv")
 
 
+def test_paused_worker_finishes_its_file_and_gets_no_new_ones(
+    stack: Stack, video_4k: Path, video_4k_long: Path
+) -> None:
+    shutil.copy(video_4k_long, stack.library / "First.mkv")
+    stack.add_library()
+    worker = stack.add_worker()
+    stack.wait_for_step("Transcoding")
+    shutil.copy(video_4k, stack.library / "Second.mkv")
+
+    assert stack.api.post(f"/workers/{worker['id']}/pause").status_code == 204
+    stack.wait_for("finished", "First.mkv")
+    stack.stop_server()
+    stack.start_server()
+    wait_until(lambda: stack.api.get("/workers").json()[0]["online"], "the worker to be online")
+    with pytest.raises(AssertionError):
+        wait_until(lambda: stack.names("queued") != ["Second.mkv"], "nothing", timeout=2)
+
+    assert stack.api.post(f"/workers/{worker['id']}/resume").status_code == 204
+    stack.wait_for("finished", "Second.mkv")
+
+
 def worker_job(stack: Stack) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {API_KEY}"}
     return httpx.get(f"{stack.workers[0].url}/v1/job", headers=headers).json()
@@ -262,13 +306,13 @@ def test_processing_continues_after_a_server_restart(
 
     monkeypatch.setattr(worker_connection.httpx.AsyncClient, "put", recording_put)
     stack.start_server()
+    stack.change_settings(transfer_limit_kbps=0)
     stack.wait_for_step("Transcoding")
     assert offsets == [received]
 
     stack.stop_server()
     wait_until(lambda: worker_job(stack)["state"] == "finished", "the worker to finish alone")
     stack.start_server()
-    stack.change_settings(transfer_limit_kbps=0)
     stack.wait_for("finished", "Movie.mkv")
     assert offsets == [received]
     assert_optimized(stack.output / "Movies" / "Movie - 1080p.mp4")

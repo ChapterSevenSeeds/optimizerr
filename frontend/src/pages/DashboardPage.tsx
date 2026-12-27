@@ -4,7 +4,7 @@ import { Alert, Badge, Button, Card, Group, Pagination, Progress, SimpleGrid, St
 import { api, type MediaFileInfo, type WorkerInfo } from "../api/client";
 import ErrorAlert from "../components/ErrorAlert";
 import WorkerStatus from "../components/WorkerStatus";
-import { fileName, formatDuration } from "../format";
+import { fileName, folderName, formatBytes, formatDuration } from "../format";
 
 export default function DashboardPage() {
   const workers = useQuery({
@@ -17,9 +17,9 @@ export default function DashboardPage() {
       <SetupProblems hasNoWorkers={workers.data?.length === 0} />
       <WorkersNotStarted />
       <ErrorAlert error={workers.error} />
-      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+      <div className="worker-grid">
         {workers.data?.map((worker) => <WorkerCard key={worker.id} worker={worker} />)}
-      </SimpleGrid>
+      </div>
       <SimpleGrid cols={{ base: 1, lg: 3 }}>
         <FileColumn
           title="Queued"
@@ -106,7 +106,7 @@ function WorkerCard({ worker }: { worker: WorkerInfo }) {
             {fileName(job.path)}
           </Text>
           <Text size="sm">
-            {job.step} · {Math.floor(job.progress * 100)}%
+            {formatBytes(job.size_bytes)} · {job.step} · {Math.floor(job.progress * 100)}%
             {job.eta_seconds !== null && ` · ${formatDuration(job.eta_seconds)} left`}
           </Text>
           <Progress value={job.progress * 100} size="lg" />
@@ -200,10 +200,13 @@ function FileRow({ file, children }: { file: MediaFileInfo; children: React.Reac
             {fileName(file.path)}
           </Text>
           <Text size="xs" c="dimmed" className="path">
-            {file.path}
+            {folderName(file.path)}
           </Text>
         </div>
-        <div style={{ flexShrink: 0 }}>{children}</div>
+        <Stack gap={4} align="flex-end" style={{ flexShrink: 0 }}>
+          <Text size="xs">{formatBytes(file.size_bytes)}</Text>
+          {children}
+        </Stack>
       </Group>
       {file.error && (
         <Text size="xs" c="red" style={{ overflowWrap: "anywhere" }}>

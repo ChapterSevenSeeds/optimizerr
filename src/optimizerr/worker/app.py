@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,8 @@ from optimizerr.live import register_live_channel
 from optimizerr.protocol import FileVersion, WorkerJob
 from optimizerr.worker.job import Job
 from optimizerr.worker.service import LiveConsumer, WorkerService
+
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 
 def create_worker_app(settings: WorkerSettings) -> FastAPI:
@@ -59,7 +62,8 @@ def create_worker_app(settings: WorkerSettings) -> FastAPI:
         try:
             await job.receive(offset, request.stream())
         except ClientDisconnect:
-            pass  # The server continues the upload when it is back.
+            # The server continues the upload when it is back.
+            log.warning(f"The upload of {job.file.name} was interrupted")
         return job.to_contract()
 
     @app.post("/v1/job/transcode")
@@ -73,6 +77,7 @@ def create_worker_app(settings: WorkerSettings) -> FastAPI:
         job = current_job()
         if job.state != "finished":
             raise HTTPException(409, "The transcode has not finished")
+        log.info(f"Sending the result of {job.file.name}")
         return FileResponse(job.result)
 
     @app.delete("/v1/job", status_code=204)

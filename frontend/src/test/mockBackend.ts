@@ -8,11 +8,11 @@ export function createBackend() {
   return {
     files: {
       queued: [
-        { id: 1, path: "/media/Movies/Alien.mkv", error: null },
-        { id: 2, path: "/media/Movies/Brazil.mkv", error: null },
+        { id: 1, path: "/media/Movies/Alien.mkv", size_bytes: 9 * 1024 ** 3, error: null },
+        { id: 2, path: "/media/Movies/Brazil.mkv", size_bytes: 9 * 1024 ** 3, error: null },
       ],
-      finished: [{ id: 3, path: "/media/Movies/Casablanca.mkv", error: null }],
-      errored: [{ id: 4, path: "/media/Movies/Dune.mkv", error: "ffmpeg failed: broken" }],
+      finished: [{ id: 3, path: "/media/Movies/Casablanca.mkv", size_bytes: 9 * 1024 ** 3, error: null }],
+      errored: [{ id: 4, path: "/media/Movies/Dune.mkv", size_bytes: 9 * 1024 ** 3, error: "ffmpeg failed: broken" }],
     } as Record<string, MediaFileInfo[]>,
     workers: [
       {
@@ -20,11 +20,12 @@ export function createBackend() {
         name: "Basement PC",
         url: "http://192.168.1.50:8081",
         enabled: true,
+        paused: false,
         online: true,
         error: null,
         encoder: "h264_nvenc",
         free_disk_bytes: 100 * 1024 ** 3,
-        job: { path: "/media/Movies/Eraserhead.mkv", step: "Transcoding", progress: 0.25, eta_seconds: 5400 },
+        job: { path: "/media/Movies/Eraserhead.mkv", size_bytes: 20 * 1024 ** 3, step: "Transcoding", progress: 0.25, eta_seconds: 5400 },
       },
     ] as WorkerInfo[],
     libraries: [

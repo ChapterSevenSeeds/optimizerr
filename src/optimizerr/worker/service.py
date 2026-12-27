@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import shutil
 from collections.abc import MutableMapping
@@ -10,11 +11,13 @@ from chanx.core.authenticator import BaseAuthenticator
 from chanx.core.decorators import channel
 from chanx.fast_channels.websocket import AsyncJsonWebsocketConsumer
 
-from optimizerr import PROTOCOL_VERSION
+from optimizerr import PROTOCOL_VERSION, __version__
 from optimizerr.config import WorkerSettings
 from optimizerr.protocol import FileVersion, WorkerState, WorkerStateMessage
 from optimizerr.worker.ffmpeg import SOFTWARE_ENCODER, detect_encoder
 from optimizerr.worker.job import Job
+
+log = logging.getLogger(f"optimizerr.{__name__}")
 
 HEARTBEAT_SECONDS = 30
 
@@ -35,7 +38,11 @@ class WorkerService:
     async def start(self) -> None:
         shutil.rmtree(self.jobs_dir, ignore_errors=True)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.jobs_dir).free / 1024**3
+        log.info(f"Optimizerr worker {__version__} (protocol {PROTOCOL_VERSION})")
+        log.info(f"Working in {self.jobs_dir}, with {free:.0f} GiB free")
         self.encoder = await asyncio.to_thread(detect_encoder)
+        log.info(f"Ready on {self.settings.worker_host}:{self.settings.worker_port}")
 
     async def heartbeat(self) -> None:
         """Report now and then even without changes, mostly for the free disk space."""
@@ -78,7 +85,10 @@ class WorkerService:
 class ApiKeyAuthenticator(BaseAuthenticator):
     async def authenticate(self, scope: MutableMapping[str, Any]) -> bool:
         authorization = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
-        return scope["app"].state.service.accepts(authorization)
+        accepted = scope["app"].state.service.accepts(authorization)
+        if not accepted:
+            log.warning(f"Rejected a server with the wrong API key, from {scope['client'][0]}")
+        return accepted
 
 
 @channel(name="worker", description="The state of the worker, for the server")
@@ -87,6 +97,14 @@ class LiveConsumer(AsyncJsonWebsocketConsumer):
     groups = ["server"]
     authenticator_class = ApiKeyAuthenticator
     passthrough_events = [WorkerStateMessage]
+    accepted = False
 
     async def post_authentication(self) -> None:
+        self.accepted = True
+        log.info(f"Server connected from {self.scope['client'][0]}")
         await self.send_message(self.scope["app"].state.service.state_message())
+
+    async def websocket_disconnect(self, message: Any) -> None:
+        if self.accepted:
+            log.info("Server disconnected")
+        await super().websocket_disconnect(message)

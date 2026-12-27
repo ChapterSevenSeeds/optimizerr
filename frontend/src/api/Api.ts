@@ -48,6 +48,8 @@ export interface MediaFileInfo {
   id: number;
   /** Path */
   path: string;
+  /** Size Bytes */
+  size_bytes: number;
   /** Error */
   error: string | null;
 }
@@ -171,6 +173,8 @@ export interface WorkerInfo {
   url: string;
   /** Enabled */
   enabled: boolean;
+  /** Paused */
+  paused: boolean;
   /** Online */
   online: boolean;
   /** Error */
@@ -208,6 +212,8 @@ export interface WorkerInput {
 export interface WorkerJobInfo {
   /** Path */
   path: string;
+  /** Size Bytes */
+  size_bytes: number;
   /** Step */
   step: string;
   /** Progress */
@@ -254,6 +260,10 @@ export type StartWorkersData = any;
 export type UpdateWorkerData = WorkerInfo;
 
 export type DeleteWorkerData = any;
+
+export type PauseWorkerData = any;
+
+export type ResumeWorkerData = any;
 
 export type QueryParamsType = Record<string | number, any>;
 export type ResponseFormat = keyof Omit<Body, "body" | "bodyUsed">;
@@ -817,6 +827,34 @@ export class OptimizerrApi<
       this.request<DeleteWorkerData, HTTPValidationError>({
         path: `/api/workers/${workerId}`,
         method: "DELETE",
+        ...params,
+      }),
+
+    /**
+     * @description Let a worker finish its current file, and give it no new ones.
+     *
+     * @name PauseWorker
+     * @summary Pause Worker
+     * @request POST:/api/workers/{worker_id}/pause
+     */
+    pauseWorker: (workerId: number, params: RequestParams = {}) =>
+      this.request<PauseWorkerData, HTTPValidationError>({
+        path: `/api/workers/${workerId}/pause`,
+        method: "POST",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @name ResumeWorker
+     * @summary Resume Worker
+     * @request POST:/api/workers/{worker_id}/resume
+     */
+    resumeWorker: (workerId: number, params: RequestParams = {}) =>
+      this.request<ResumeWorkerData, HTTPValidationError>({
+        path: `/api/workers/${workerId}/resume`,
+        method: "POST",
         ...params,
       }),
   };

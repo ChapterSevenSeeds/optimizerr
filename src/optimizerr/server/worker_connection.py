@@ -47,6 +47,7 @@ class WorkerConnection:
     ) -> None:
         self.id = worker.id
         self.name = worker.name
+        self.paused = worker.paused
         self.online = False
         self.state: WorkerState | None = None
         self.error: str | None = None
@@ -139,8 +140,16 @@ class WorkerConnection:
 
             await self._through_outages(send_rest)
 
-    async def transcode(self, report: Report) -> None:
+    async def start_transcode(self) -> None:
+        """Make the worker transcode as soon as it can, which may be during the upload."""
         await self._job_request("POST", "/v1/job/transcode")
+
+    @property
+    def is_transcoding(self) -> bool:
+        job = self.state.job if self.state else None
+        return job is not None and job.state == "transcoding"
+
+    async def wait_for_transcode(self, report: Report) -> None:
         while True:
             self.changed.clear()
             job = await self.get_job()

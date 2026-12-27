@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
-from optimizerr.media import DETACHED, probe
+from optimizerr.media import DETACHED, MediaInfo
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
@@ -65,7 +66,7 @@ def encoder_works(encoder: Encoder) -> bool:
         return False
 
 
-def build_command(source: Path, result: Path, encoder: Encoder, is_hdr: bool) -> list[str]:
+def build_command(source: Path | str, result: Path, encoder: Encoder, is_hdr: bool) -> list[str]:
     video_filter = HDR_FILTER if is_hdr else SDR_FILTER
     return [
         "ffmpeg", "-v", "error", "-nostats", "-progress", "pipe:1", "-y",
@@ -82,19 +83,27 @@ async def transcode(
     source: Path,
     result: Path,
     encoder: Encoder,
+    media: MediaInfo,
     report: Callable[[float], Awaitable[None]],
+    stream: AsyncGenerator[bytes] | None = None,
 ) -> None:
-    """Transcode `source` to `result`. Cancelling this stops ffmpeg."""
-    media = await asyncio.to_thread(probe, source)
+    """Transcode `source` to `result`. Cancelling this stops ffmpeg.
+
+    With a `stream`, ffmpeg gets the source from there, and waits whenever it is slower.
+    """
     process = await asyncio.create_subprocess_exec(
-        *build_command(source, result, encoder, media.is_hdr),
-        stdin=asyncio.subprocess.DEVNULL,
+        *build_command("pipe:0" if stream else source, result, encoder, media.is_hdr),
+        stdin=asyncio.subprocess.PIPE if stream else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         **DETACHED,
     )
     assert process.stdout is not None and process.stderr is not None
     errors = asyncio.create_task(process.stderr.read())
+    feeder = None
+    if stream is not None:
+        assert process.stdin is not None
+        feeder = asyncio.create_task(_feed(stream, process.stdin))
     try:
         async for line in process.stdout:
             key, _, value = line.decode().strip().partition("=")
@@ -103,7 +112,25 @@ async def transcode(
         if await process.wait() != 0:
             message = (await errors).decode(errors="replace").strip()
             raise RuntimeError(f"ffmpeg failed: {message[-2000:]}")
+        if feeder is not None and feeder.done():
+            feeder.result()  # Raises if the stream broke, which looks like a normal end to ffmpeg.
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
+        if feeder is not None:
+            feeder.cancel()
+            await asyncio.wait([feeder])
+
+
+async def _feed(stream: AsyncGenerator[bytes], stdin: asyncio.StreamWriter) -> None:
+    try:
+        async with aclosing(stream):
+            async for piece in stream:
+                try:
+                    stdin.write(piece)
+                    await stdin.drain()
+                except ConnectionError:
+                    return  # ffmpeg stopped, and its exit code tells why.
+    finally:
+        stdin.close()

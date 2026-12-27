@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
 from pathlib import Path
 
 import httpx
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
@@ -13,7 +15,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from optimizerr.db import Base
-from optimizerr.db.database import run_migrations, sync_database_url
+from optimizerr.db.database import _alembic_config, run_migrations, sync_database_url
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.server.scanner import find_videos
 from optimizerr.worker import ffmpeg
@@ -30,6 +32,20 @@ def test_migration_matches_models(tmp_path: Path) -> None:
     engine.dispose()
 
 
+def test_migrations_keep_existing_data(tmp_path: Path) -> None:
+    db_path = tmp_path / "optimizerr.db"
+    command.upgrade(_alembic_config(db_path), "0001_initial")
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("INSERT INTO workers VALUES (1, 'PC', 'http://pc:8081', 'secret-key', 1)")
+    connection.close()
+
+    run_migrations(db_path)
+    with sqlite3.connect(db_path) as connection:
+        [worker] = connection.execute("SELECT name, api_key, enabled, paused FROM workers")
+    connection.close()
+    assert worker == ("PC", "secret-key", 1, 0)
+
+
 def test_find_videos_fails_instead_of_reporting_nothing(tmp_path: Path) -> None:
     (tmp_path / "Season 1").mkdir()
     (tmp_path / "Season 1" / "Episode.MKV").write_bytes(b"123")
@@ -43,13 +59,22 @@ def test_find_videos_fails_instead_of_reporting_nothing(tmp_path: Path) -> None:
 async def test_transfer_limit_is_shared_and_can_change_live() -> None:
     limiter = TransferRateLimiter(100)
     started = time.monotonic()
-    await asyncio.gather(*(limiter.acquire(10 * 1024) for _ in range(3)))
+    await asyncio.gather(*(limiter.acquire(10 * 1024) for _ in range(4)))
     assert 0.25 < time.monotonic() - started < 1
 
-    slow = asyncio.create_task(limiter.acquire(100 * 1024 * 1024))
+    await limiter.acquire(100 * 1024 * 1024)
+    slow = asyncio.create_task(limiter.acquire(1))
     await asyncio.sleep(0.05)
     await limiter.set_limit_kbps(0)
     await asyncio.wait_for(slow, timeout=1)
+
+
+async def test_transfers_reach_a_high_limit() -> None:
+    limiter = TransferRateLimiter(60000)
+    started = time.monotonic()
+    for _ in range(120):
+        await limiter.acquire(256 * 1024)
+    assert 0.45 < time.monotonic() - started < 0.65  # Exactly at the limit it is 0.51.
 
 
 def test_first_working_hardware_encoder_is_used(monkeypatch: pytest.MonkeyPatch) -> None:

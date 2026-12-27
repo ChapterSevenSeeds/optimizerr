@@ -30,10 +30,11 @@ it("shows workers with their current file, and files by status", async () => {
   await openApp();
   const worker = await screen.findByTestId("worker-1");
   expect(worker).toHaveTextContent("Eraserhead.mkv");
-  expect(worker).toHaveTextContent("Transcoding · 25% · 1h 30m left");
+  expect(worker).toHaveTextContent("20.0 GiB · Transcoding · 25% · 1h 30m left");
   expect(worker).toHaveTextContent("Encoder: h264_nvenc · Free disk: 100.0 GiB");
   expect(await screen.findByText("Alien.mkv")).toBeInTheDocument();
-  expect(screen.getByTestId("column-finished")).toHaveTextContent("Casablanca.mkv");
+  expect(screen.getByTestId("column-finished")).toHaveTextContent("Casablanca.mkv/media/Movies");
+  expect(screen.getByTestId("column-finished")).toHaveTextContent("9.0 GiB");
   expect(screen.getByTestId("column-errored")).toHaveTextContent("ffmpeg failed: broken");
   expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
 });
@@ -50,7 +51,7 @@ it("filters queued files and marks one as finished", async () => {
 });
 
 it("splits long lists into pages", async () => {
-  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", error: null });
+  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", size_bytes: 700 * 1024 ** 2, error: null });
   const user = await openApp();
   const queued = within(screen.getByTestId("column-queued"));
   await user.click(await queued.findByRole("button", { name: "2" }));
@@ -80,11 +81,15 @@ it("shows whether a worker is connected", async () => {
     { ...worker, id: 1, online: false },
     { ...worker, id: 2, online: false, error: "Connection refused" },
     { ...worker, id: 3, online: false, enabled: false },
+    { ...worker, id: 4, paused: true },
+    { ...worker, id: 5, paused: true, job: null },
   ];
   await openApp();
   expect(await screen.findByTestId("worker-1")).toHaveTextContent("Connecting");
   expect(screen.getByTestId("worker-2")).toHaveTextContent("Offline");
   expect(screen.getByTestId("worker-3")).toHaveTextContent("Disabled");
+  expect(screen.getByTestId("worker-4")).toHaveTextContent("Pausing after this file");
+  expect(screen.getByTestId("worker-5")).toHaveTextContent("Paused");
 });
 
 it("explains what is missing in the setup", async () => {
@@ -113,7 +118,7 @@ it("shows what the server sends, and loads everything again when it is back", as
   act(() => backend.socket!.receive({ action: "workers", payload: [{ ...worker, job }] }));
   expect(await screen.findByText("Fargo.mkv")).toBeInTheDocument();
 
-  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", error: null }];
+  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", size_bytes: 700 * 1024 ** 2, error: null }];
   act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
   expect(await screen.findByText("Heat.mkv")).toBeInTheDocument();
 
@@ -154,6 +159,19 @@ it("adds, edits, disables and deletes workers", async () => {
       ["PUT", "/api/workers/1", { name: "Basement PC 2", url, api_key: null, enabled: true }],
       ["PUT", "/api/workers/1", { name: "Basement PC", url, enabled: false }],
       ["DELETE", "/api/workers/1", null],
+    ]),
+  );
+});
+
+it("pauses and resumes workers", async () => {
+  backend.workers.push({ ...backend.workers[0], id: 2, paused: true });
+  const user = await openApp("Workers");
+  await user.click(within(await screen.findByTestId("worker-1")).getByRole("button", { name: "Pause" }));
+  await user.click(within(screen.getByTestId("worker-2")).getByRole("button", { name: "Resume" }));
+  await waitFor(() =>
+    expect(backend.changes).toEqual([
+      ["POST", "/api/workers/1/pause", null],
+      ["POST", "/api/workers/2/resume", null],
     ]),
   );
 });

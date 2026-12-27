@@ -18,6 +18,7 @@ PAGE_SIZE = 25
 class MediaFileInfo(BaseModel):
     id: int
     path: str
+    size_bytes: int
     error: str | None
 
 
@@ -49,7 +50,10 @@ async def list_files(
     return MediaFileList(
         total=total,
         pages=math.ceil(total / PAGE_SIZE),
-        files=[MediaFileInfo(id=f.id, path=str(f.source), error=f.error) for f in files],
+        files=[
+            MediaFileInfo(id=f.id, path=str(f.source), size_bytes=f.size_bytes, error=f.error)
+            for f in files
+        ],
     )
 
 

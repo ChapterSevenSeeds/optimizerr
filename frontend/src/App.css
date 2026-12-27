@@ -2,6 +2,12 @@
   background: var(--mantine-color-gray-0);
 }
 
+.worker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: var(--mantine-spacing-md);
+}
+
 .file-list {
   max-height: 480px;
   overflow-y: auto;

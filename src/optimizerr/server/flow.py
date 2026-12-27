@@ -79,8 +79,7 @@ class Flow:
 async def optimize_4k(flow: Flow) -> None:
     if await is_4k(flow):
         await notify_started(flow)
-        await transfer_to_worker(flow)
-        await transcode(flow)
+        await upload_and_transcode(flow)
         await transfer_from_worker(flow)
         await place_in_output(flow)
         await notify_finished(flow)
@@ -100,15 +99,20 @@ async def notify_started(flow: Flow) -> None:
     )
 
 
-async def transfer_to_worker(flow: Flow) -> None:
+async def upload_and_transcode(flow: Flow) -> None:
+    """The worker transcodes what it has so far during the upload, if the file allows that."""
+
+    def report_upload(progress: float) -> None:
+        if flow.worker.is_transcoding:
+            flow.step = "Uploading and transcoding"
+        flow.report(progress)
+
     flow.start_step("Uploading to worker")
     await flow.worker.start_job(flow.file.version)
-    await flow.worker.upload(flow.file.source, flow.report)
-
-
-async def transcode(flow: Flow) -> None:
+    await flow.worker.start_transcode()
+    await flow.worker.upload(flow.file.source, report_upload)
     flow.start_step("Transcoding")
-    await flow.worker.transcode(flow.report)
+    await flow.worker.wait_for_transcode(flow.report)
 
 
 async def transfer_from_worker(flow: Flow) -> None:

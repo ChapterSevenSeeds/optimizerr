@@ -38,5 +38,11 @@ def video_4k_long(videos: Path) -> Path:
 
 
 @pytest.fixture(scope="session")
+def video_4k_long_mp4(videos: Path) -> Path:
+    """Its index is at the end, so it can't be transcoded before all of it has arrived."""
+    return generate_video(videos / "4k_long.mp4", width=3840, height=2160, seconds=40)
+
+
+@pytest.fixture(scope="session")
 def video_1080p(videos: Path) -> Path:
     return generate_video(videos / "1080p.mp4", width=1920, height=1080)

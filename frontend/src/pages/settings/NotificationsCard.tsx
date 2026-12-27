@@ -43,12 +43,14 @@ export default function NotificationsCard() {
         <Group align="flex-end">
           <TextInput
             label="Notification name"
+            style={{ flex: "1 1 200px" }}
             placeholder="Discord"
             value={name}
             onChange={(event) => setName(event.currentTarget.value)}
           />
           <TextInput
             label="Apprise URL"
+            style={{ flex: "3 1 280px" }}
             type="password"
             value={url}
             onChange={(event) => setUrl(event.currentTarget.value)}

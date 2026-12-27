@@ -56,11 +56,10 @@ Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/se
 
 1. Check that it is 4K. If not, it is finished right away.
 2. Send a notification that it started.
-3. Upload it to a worker.
-4. Transcode it.
-5. Download the result.
-6. Place it at `<output_dir>/<library>/<folders>/<name> - 1080p.mp4`, replacing any existing file.
-7. Send a notification that it finished.
+3. Upload it to a worker and transcode it. The worker transcodes during the upload, except for MP4 files with their index at the end and less common formats: those have to arrive completely first.
+4. Download the result.
+5. Place it at `<output_dir>/<library>/<folders>/<name> - 1080p.mp4`, replacing any existing file.
+6. Send a notification that it finished.
 
 Good to know:
 
@@ -70,6 +69,7 @@ Good to know:
 - When a source is deleted, its optimized file is kept.
 - A missing or empty library counts as unmounted: its files are left alone until it is back.
 - Workers keep going when the server restarts or the connection drops, and the server continues where they are when it is back. That works because a worker remembers its file, and every step skips what is already done.
+- **Pause** lets a worker finish its current file and then gives it no new ones until you resume it. **Disable** stops it right away and puts its file back in the queue.
 - When a worker itself restarts, or stays away for 5 minutes, its file goes back to the queue and starts over.
 - Nothing polls: workers push their state to the server, and the server pushes it on to the web UI, both over a [ChanX](https://github.com/chanx-dev/chanx) WebSocket. Files and commands go over HTTP.
 
@@ -104,4 +104,4 @@ npm run generate-api                # after changing the server's API
 | `worker/` | The worker's API and ffmpeg. |
 | `protocol.py` | What the server and workers send each other. Increase `PROTOCOL_VERSION` when it changes. |
 
-There is a single database migration, `0001_initial.py`. After changing it, delete `optimizerr.db` and start fresh.
+The server migrates its database when it starts. Existing databases have to keep working, so never change a migration that is already on `master`. For a schema change, update `db/models.py` and add the next file to `db/migrations/versions/`.
