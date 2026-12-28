@@ -10,6 +10,33 @@
  * ---------------------------------------------------------------
  */
 
+/**
+ * DeviceStats
+ * The load of a CPU or GPU, and of the memory it uses.
+ */
+export interface DeviceStats {
+  /** Percent */
+  percent: number;
+  /** Temperature */
+  temperature: number | null;
+  /** Memory Used Bytes */
+  memory_used_bytes: number;
+  /** Memory Total Bytes */
+  memory_total_bytes: number;
+}
+
+/** FileMove */
+export interface FileMove {
+  /** To */
+  to: "up" | "down" | "top" | "bottom";
+}
+
+/** FileRequeue */
+export interface FileRequeue {
+  /** To */
+  to: "top" | "bottom";
+}
+
 /** HTTPValidationError */
 export interface HTTPValidationError {
   /** Detail */
@@ -54,6 +81,8 @@ export interface MediaFileInfo {
   error: string | null;
   /** Updated At */
   updated_at: number;
+  /** Processing Seconds */
+  processing_seconds: number | null;
 }
 
 /** MediaFileList */
@@ -185,6 +214,7 @@ export interface WorkerInfo {
   encoder: string | null;
   /** Free Disk Bytes */
   free_disk_bytes: number | null;
+  stats: WorkerStats | null;
   job: WorkerJobInfo | null;
 }
 
@@ -224,6 +254,13 @@ export interface WorkerJobInfo {
   eta_seconds: number | null;
 }
 
+/** WorkerStats */
+export interface WorkerStats {
+  /** The load of a CPU or GPU, and of the memory it uses. */
+  cpu: DeviceStats;
+  gpu: DeviceStats | null;
+}
+
 /** Response List Libraries */
 export type ListLibrariesData = LibraryInfo[];
 
@@ -235,9 +272,9 @@ export type ListFilesData = MediaFileList;
 
 export type FinishFileData = any;
 
-export type RetryFileData = any;
+export type MoveFileData = any;
 
-export type RedoFileData = any;
+export type RequeueFileData = any;
 
 /** Response List Notifications */
 export type ListNotificationsData = NotificationInfo[];
@@ -626,30 +663,38 @@ export class OptimizerrApi<
       }),
 
     /**
-     * No description
+     * @description Move a file within the queue.
      *
-     * @name RetryFile
-     * @summary Retry File
-     * @request POST:/api/files/{file_id}/retry
+     * @name MoveFile
+     * @summary Move File
+     * @request POST:/api/files/{file_id}/move
      */
-    retryFile: (fileId: number, params: RequestParams = {}) =>
-      this.request<RetryFileData, HTTPValidationError>({
-        path: `/api/files/${fileId}/retry`,
+    moveFile: (fileId: number, data: FileMove, params: RequestParams = {}) =>
+      this.request<MoveFileData, HTTPValidationError>({
+        path: `/api/files/${fileId}/move`,
         method: "POST",
+        body: data,
+        type: "application/json",
         ...params,
       }),
 
     /**
-     * @description Queue a finished file again. Its result replaces the existing one.
+     * @description Queue a finished or errored file again. Its result replaces the existing one.
      *
-     * @name RedoFile
-     * @summary Redo File
-     * @request POST:/api/files/{file_id}/redo
+     * @name RequeueFile
+     * @summary Requeue File
+     * @request POST:/api/files/{file_id}/requeue
      */
-    redoFile: (fileId: number, params: RequestParams = {}) =>
-      this.request<RedoFileData, HTTPValidationError>({
-        path: `/api/files/${fileId}/redo`,
+    requeueFile: (
+      fileId: number,
+      data: FileRequeue,
+      params: RequestParams = {},
+    ) =>
+      this.request<RequeueFileData, HTTPValidationError>({
+        path: `/api/files/${fileId}/requeue`,
         method: "POST",
+        body: data,
+        type: "application/json",
         ...params,
       }),
 

@@ -1,6 +1,21 @@
 import { useState } from "react";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { Alert, Badge, Button, Card, Group, Pagination, Progress, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Button,
+  Card,
+  Group,
+  Menu,
+  Pagination,
+  Progress,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
 import { api, type MediaFileInfo, type WorkerInfo } from "../api/client";
 import ErrorAlert from "../components/ErrorAlert";
 import WorkerStatus from "../components/WorkerStatus";
@@ -21,13 +36,9 @@ export default function DashboardPage() {
         {workers.data?.map((worker) => <WorkerCard key={worker.id} worker={worker} />)}
       </div>
       <SimpleGrid cols={{ base: 1, lg: 3 }}>
-        <FileColumn
-          title="Queued"
-          status="queued"
-          action={{ label: "Mark as finished", run: api.finishFile }}
-        />
-        <FileColumn title="Finished" status="finished" action={{ label: "Redo", run: api.redoFile }} />
-        <FileColumn title="Errored" status="errored" action={{ label: "Retry", run: api.retryFile }} />
+        <FileColumn title="Queued" status="queued" actions={QUEUE_ACTIONS} />
+        <FileColumn title="Finished" status="finished" actions={REQUEUE_ACTIONS} />
+        <FileColumn title="Errored" status="errored" actions={REQUEUE_ACTIONS} />
       </SimpleGrid>
     </Stack>
   );
@@ -120,13 +131,31 @@ function WorkerCard({ worker }: { worker: WorkerInfo }) {
   );
 }
 
+interface FileAction {
+  label: string;
+  run: (fileId: number) => Promise<unknown>;
+}
+
+const QUEUE_ACTIONS: FileAction[] = [
+  { label: "Move up one", run: (fileId) => api.moveFile(fileId, { to: "up" }) },
+  { label: "Move down one", run: (fileId) => api.moveFile(fileId, { to: "down" }) },
+  { label: "Move to top", run: (fileId) => api.moveFile(fileId, { to: "top" }) },
+  { label: "Move to bottom", run: (fileId) => api.moveFile(fileId, { to: "bottom" }) },
+  { label: "Mark as finished", run: (fileId) => api.finishFile(fileId) },
+];
+
+const REQUEUE_ACTIONS: FileAction[] = [
+  { label: "Requeue at the top", run: (fileId) => api.requeueFile(fileId, { to: "top" }) },
+  { label: "Requeue at the bottom", run: (fileId) => api.requeueFile(fileId, { to: "bottom" }) },
+];
+
 interface FileColumnProps {
   title: string;
   status: "queued" | "finished" | "errored";
-  action: { label: string; run: (fileId: number) => Promise<unknown> };
+  actions: FileAction[];
 }
 
-function FileColumn({ title, status, action }: FileColumnProps) {
+function FileColumn({ title, status, actions }: FileColumnProps) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const files = useQuery({
@@ -134,7 +163,9 @@ function FileColumn({ title, status, action }: FileColumnProps) {
     queryFn: async () => (await api.listFiles({ status, search, page })).data,
     placeholderData: keepPreviousData,
   });
-  const runAction = useMutation({ mutationFn: action.run });
+  const runAction = useMutation({
+    mutationFn: ({ fileId, action }: { fileId: number; action: FileAction }) => action.run(fileId),
+  });
 
   const { files: shown, total, pages } = files.data ?? { files: [], total: 0, pages: page };
   // Files that left the list can take its last page with them.
@@ -164,13 +195,29 @@ function FileColumn({ title, status, action }: FileColumnProps) {
       <Stack key={page} gap="xs" className="file-list">
         {shown.map((file) => (
           <FileRow key={file.id} file={file} timeLabel={`${title} at`}>
-            <Button
-              size="xs"
-              onClick={() => runAction.mutate(file.id)}
-              loading={runAction.isPending && runAction.variables === file.id}
-            >
-              {action.label}
-            </Button>
+            <Menu position="bottom-end">
+              <Menu.Target>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="sm"
+                  aria-label={`Actions for ${fileName(file.path)}`}
+                  disabled={runAction.isPending && runAction.variables?.fileId === file.id}
+                >
+                  ⋮
+                </ActionIcon>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {actions.map((action) => (
+                  <Menu.Item
+                    key={action.label}
+                    onClick={() => runAction.mutate({ fileId: file.id, action })}
+                  >
+                    {action.label}
+                  </Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
           </FileRow>
         ))}
       </Stack>
@@ -207,6 +254,7 @@ function FileRow({ file, timeLabel, children }: FileRowProps) {
           </Text>
           <Text size="xs" c="dimmed">
             {timeLabel}: {formatTime(file.updated_at)}
+            {file.processing_seconds !== null && ` · Took ${formatDuration(file.processing_seconds)}`}
           </Text>
         </div>
         <Stack gap={4} align="flex-end" style={{ flexShrink: 0 }}>

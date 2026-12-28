@@ -11,6 +11,7 @@ from sqlalchemy import insert, select
 
 from optimizerr.db import DatabaseManager, Library, MediaFile
 from optimizerr.server.live import LiveUpdates
+from optimizerr.server.media_files import BOTTOM_OF_QUEUE
 from optimizerr.server.worker_pool import WorkerPool
 
 log = logging.getLogger(f"optimizerr.{__name__}")
@@ -70,7 +71,9 @@ class Scanner:
         async with self.db.session() as session:
             query = select(MediaFile).where(MediaFile.library_id == library.id)
             known = {file.relative_path: file for file in await session.scalars(query)}
-            for relative_path, (size_bytes, mtime_ns) in found.items():
+            bottom = (await session.execute(select(BOTTOM_OF_QUEUE))).scalar_one()
+            for position, (relative_path, version) in enumerate(found.items(), start=bottom):
+                size_bytes, mtime_ns = version
                 file = known.pop(relative_path, None)
                 values = {
                     "size_bytes": size_bytes,
@@ -78,6 +81,9 @@ class Scanner:
                     "status": "queued",
                     "error": None,
                     "updated_at": time.time(),
+                    "queue_position": position,
+                    "needs_settle": True,
+                    "processing_seconds": None,
                 }
                 if file is None:
                     new.append({"library_id": library.id, "relative_path": relative_path, **values})

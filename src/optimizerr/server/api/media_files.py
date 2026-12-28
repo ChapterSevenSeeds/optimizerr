@@ -22,12 +22,22 @@ class MediaFileInfo(BaseModel):
     error: str | None
     # When it got its status, in seconds since 1970.
     updated_at: float
+    # How long the flow took. Only finished and errored files have it.
+    processing_seconds: float | None
 
 
 class MediaFileList(BaseModel):
     total: int
     pages: int
     files: list[MediaFileInfo]
+
+
+class FileMove(BaseModel):
+    to: Literal["up", "down", "top", "bottom"]
+
+
+class FileRequeue(BaseModel):
+    to: Literal["top", "bottom"]
 
 
 @router.get("/files")
@@ -42,7 +52,7 @@ async def list_files(
     if search:
         query = query.where(MediaFile.relative_path.icontains(search, autoescape=True))
     if status == "queued":
-        ordered = query.order_by(MediaFile.updated_at, MediaFile.id)
+        ordered = query.order_by(MediaFile.queue_position)
     else:
         ordered = query.order_by(MediaFile.updated_at.desc(), MediaFile.id.desc())
     async with services.db.session() as session:
@@ -59,6 +69,7 @@ async def list_files(
                 size_bytes=f.size_bytes,
                 error=f.error,
                 updated_at=f.updated_at,
+                processing_seconds=f.processing_seconds,
             )
             for f in files
         ],
@@ -72,14 +83,16 @@ async def finish_file(file_id: int, services: ServicesDep) -> None:
         raise HTTPException(409, "The file is no longer queued")
 
 
-@router.post("/files/{file_id}/retry", status_code=204)
-async def retry_file(file_id: int, services: ServicesDep) -> None:
-    if not await services.media_files.change_status(file_id, "errored", "queued"):
-        raise HTTPException(409, "The file is no longer errored")
+@router.post("/files/{file_id}/move", status_code=204)
+async def move_file(file_id: int, move: FileMove, services: ServicesDep) -> None:
+    """Move a file within the queue."""
+    if not await services.media_files.move(file_id, move.to):
+        raise HTTPException(409, "The file is no longer queued")
 
 
-@router.post("/files/{file_id}/redo", status_code=204)
-async def redo_file(file_id: int, services: ServicesDep) -> None:
-    """Queue a finished file again. Its result replaces the existing one."""
-    if not await services.media_files.change_status(file_id, "finished", "queued"):
-        raise HTTPException(409, "The file is no longer finished")
+@router.post("/files/{file_id}/requeue", status_code=204)
+async def requeue_file(file_id: int, requeue: FileRequeue, services: ServicesDep) -> None:
+    """Queue a finished or errored file again. Its result replaces the existing one."""
+    if not await services.media_files.requeue(file_id, requeue.to):
+        raise HTTPException(409, "The file is no longer finished or errored")
+    services.pool.wake()

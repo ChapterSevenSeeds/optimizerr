@@ -13,13 +13,14 @@ from chanx.fast_channels.websocket import AsyncJsonWebsocketConsumer
 
 from optimizerr import PROTOCOL_VERSION, __version__
 from optimizerr.config import WorkerSettings
-from optimizerr.protocol import FileVersion, WorkerState, WorkerStateMessage
+from optimizerr.protocol import FileVersion, WorkerState, WorkerStateMessage, WorkerStats
 from optimizerr.worker.ffmpeg import SOFTWARE_ENCODER, detect_encoder
 from optimizerr.worker.job import Job
+from optimizerr.worker.stats import read_stats
 
 log = logging.getLogger(f"optimizerr.{__name__}")
 
-HEARTBEAT_SECONDS = 30
+HEARTBEAT_SECONDS = 5
 
 
 class WorkerService:
@@ -34,6 +35,7 @@ class WorkerService:
         self.jobs_dir = settings.worker_work_dir / "jobs"
         self.encoder = SOFTWARE_ENCODER
         self.job: Job | None = None
+        self.stats: WorkerStats | None = None
 
     async def start(self) -> None:
         shutil.rmtree(self.jobs_dir, ignore_errors=True)
@@ -45,10 +47,11 @@ class WorkerService:
         log.info(f"Ready on {self.settings.worker_host}:{self.settings.worker_port}")
 
     async def heartbeat(self) -> None:
-        """Report now and then even without changes, mostly for the free disk space."""
+        """Report now and then even without changes, for the stats and the free disk space."""
         while True:
-            await asyncio.sleep(HEARTBEAT_SECONDS)
+            self.stats = await asyncio.to_thread(read_stats)
             await self.broadcast_state()
+            await asyncio.sleep(HEARTBEAT_SECONDS)
 
     def accepts(self, authorization: str) -> bool:
         expected = f"Bearer {self.settings.worker_api_key}"
@@ -61,6 +64,7 @@ class WorkerService:
                 encoder=self.encoder.name,
                 free_disk_bytes=shutil.disk_usage(self.jobs_dir).free,
                 job=self.job.to_contract() if self.job else None,
+                stats=self.stats,
             )
         )
 

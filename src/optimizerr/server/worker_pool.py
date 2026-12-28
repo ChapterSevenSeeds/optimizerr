@@ -4,14 +4,15 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from typing import Any
 
-from sqlalchemy import ColumnElement, and_, select, update
+from sqlalchemy import ColumnElement, and_, case, not_, or_, select, update
 
 from optimizerr.config import ServerSettings
 from optimizerr.db import DatabaseManager, Library, MediaFile, Worker
 from optimizerr.server.flow import Flow
 from optimizerr.server.live import LiveUpdates
-from optimizerr.server.media_files import MediaFiles
+from optimizerr.server.media_files import BOTTOM_OF_QUEUE, MediaFiles
 from optimizerr.server.notifications import NotificationService
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.server.worker_connection import (
@@ -133,7 +134,7 @@ class WorkerPool:
                     continue
             except Exception:
                 log.exception(f"Unexpected error while using worker {worker.name}")
-            # Every worker reports at least twice a minute, so files that settle are noticed.
+            # Every worker reports every few seconds, so files that settle are noticed.
             await worker.changed.wait()
 
     async def _next_file(self, worker: WorkerConnection) -> MediaFile | None:
@@ -171,9 +172,10 @@ class WorkerPool:
 
         # Files that changed very recently may still be being copied.
         settle_seconds = (await self.db.app_settings()).settle_seconds
-        queued = and_(
-            MediaFile.status == "queued", MediaFile.updated_at <= time.time() - settle_seconds
+        settled = or_(
+            not_(MediaFile.needs_settle), MediaFile.updated_at <= time.time() - settle_seconds
         )
+        queued = and_(MediaFile.status == "queued", settled)
         max_bytes = worker.state.free_disk_bytes - SPARE_DISK_BYTES
         file = await self._claim(available, queued, MediaFile.size_bytes <= max_bytes)
         if file is None and await self._is_any(available, queued):
@@ -190,15 +192,19 @@ class WorkerPool:
         next_id = (
             select(MediaFile.id)
             .where(*conditions)
-            .order_by(MediaFile.updated_at, MediaFile.id)
+            .order_by(MediaFile.queue_position)
             .limit(1)
             .scalar_subquery()
+        )
+        # A file that was already processing before the server restarted keeps its start time.
+        started_at = case(
+            (MediaFile.status == "processing", MediaFile.processing_started_at), else_=time.time()
         )
         async with self.db.session() as session:
             file_id = await session.scalar(
                 update(MediaFile)
                 .where(MediaFile.id == next_id)
-                .values(status="processing")
+                .values(status="processing", processing_started_at=started_at)
                 .returning(MediaFile.id)
             )
             await session.commit()
@@ -252,7 +258,7 @@ class WorkerPool:
 
     async def _is_unchanged(self, file: MediaFile) -> bool:
         """Compare a file with what the last scan saw. If it differs, it has to settle again."""
-        changes: dict[str, int] = {}
+        changes: dict[str, Any] = {"queue_position": BOTTOM_OF_QUEUE, "needs_settle": True}
         try:
             stat = await asyncio.to_thread(file.source.stat)
         except OSError as exc:
@@ -260,7 +266,7 @@ class WorkerPool:
         else:
             if (stat.st_size, stat.st_mtime_ns) == (file.size_bytes, file.mtime_ns):
                 return True
-            changes = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            changes |= {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
         await self.media_files.change_status(file.id, "processing", "queued", **changes)
         return False
 

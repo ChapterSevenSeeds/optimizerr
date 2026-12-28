@@ -9,11 +9,11 @@ export function createBackend() {
   return {
     files: {
       queued: [
-        { id: 1, path: "/media/Movies/Alien.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT },
-        { id: 2, path: "/media/Movies/Brazil.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT },
+        { id: 1, path: "/media/Movies/Alien.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT, processing_seconds: null },
+        { id: 2, path: "/media/Movies/Brazil.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT, processing_seconds: null },
       ],
-      finished: [{ id: 3, path: "/media/Movies/Casablanca.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT }],
-      errored: [{ id: 4, path: "/media/Movies/Dune.mkv", size_bytes: 9 * 1024 ** 3, error: "ffmpeg failed: broken", updated_at: UPDATED_AT }],
+      finished: [{ id: 3, path: "/media/Movies/Casablanca.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT, processing_seconds: 125 }],
+      errored: [{ id: 4, path: "/media/Movies/Dune.mkv", size_bytes: 9 * 1024 ** 3, error: "ffmpeg failed: broken", updated_at: UPDATED_AT, processing_seconds: 42 }],
     } as Record<string, MediaFileInfo[]>,
     workers: [
       {
@@ -26,6 +26,10 @@ export function createBackend() {
         error: null,
         encoder: "h264_nvenc",
         free_disk_bytes: 100 * 1024 ** 3,
+        stats: {
+          cpu: { percent: 12.3, temperature: null, memory_used_bytes: 10 * 1024 ** 3, memory_total_bytes: 32 * 1024 ** 3 },
+          gpu: { percent: 45, temperature: 61, memory_used_bytes: 2 * 1024 ** 3, memory_total_bytes: 16 * 1024 ** 3 },
+        },
         job: { path: "/media/Movies/Eraserhead.mkv", size_bytes: 20 * 1024 ** 3, step: "Transcoding", progress: 0.25, eta_seconds: 5400 },
       },
     ] as WorkerInfo[],

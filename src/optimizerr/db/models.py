@@ -66,8 +66,16 @@ class MediaFile(Base):
     mtime_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # When it was queued, finished or errored. This is also the order of the queue.
+    # When it was queued, finished or errored.
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+    # The order of the queue. Files keep it when they leave the queue, so it stays unique.
+    queue_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    # False when the user queued the file again, so it does not wait for settle_seconds.
+    needs_settle: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # When the latest flow started.
+    processing_started_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # How long the flow took. Only finished and errored files have it.
+    processing_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     library: Mapped[Library] = relationship(lazy="joined")
 

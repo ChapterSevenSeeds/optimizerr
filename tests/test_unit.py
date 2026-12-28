@@ -47,6 +47,28 @@ def test_migrations_keep_existing_data(tmp_path: Path) -> None:
     assert worker == ("PC", "secret-key", 1, 0)
 
 
+def test_migration_keeps_the_order_of_the_queue(tmp_path: Path) -> None:
+    db_path = tmp_path / "optimizerr.db"
+    command.upgrade(_alembic_config(db_path), "0002_pause_workers")
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("INSERT INTO libraries VALUES (1, 'Movies', '/media')")
+        connection.executemany(
+            """INSERT INTO media_files
+            (library_id, relative_path, size_bytes, mtime_ns, status, updated_at)
+            VALUES (1, ?, 1, 1, 'queued', ?)""",
+            [("third", 30), ("first", 10), ("second", 20), ("fourth", 30)],
+        )
+    connection.close()
+
+    run_migrations(db_path)
+    with sqlite3.connect(db_path) as connection:
+        files = connection.execute(
+            "SELECT relative_path, queue_position FROM media_files ORDER BY queue_position"
+        ).fetchall()
+    connection.close()
+    assert files == [("first", 1), ("second", 2), ("third", 3), ("fourth", 4)]
+
+
 def test_find_videos_fails_instead_of_reporting_nothing(tmp_path: Path) -> None:
     (tmp_path / "Season 1").mkdir()
     (tmp_path / "Season 1" / "Episode.MKV").write_bytes(b"123")

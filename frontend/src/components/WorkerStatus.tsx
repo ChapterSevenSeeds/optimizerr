@@ -1,5 +1,5 @@
 import { Badge, Group, Text } from "@mantine/core";
-import type { WorkerInfo } from "../api/client";
+import type { DeviceStats, WorkerInfo } from "../api/client";
 import { formatBytes } from "../format";
 
 /** A worker's name, state and details, shared by the dashboard and the workers page. */
@@ -21,12 +21,28 @@ export default function WorkerStatus({ worker }: { worker: WorkerInfo }) {
           Encoder: {worker.encoder} · Free disk: {formatBytes(worker.free_disk_bytes)}
         </Text>
       )}
+      {worker.online && worker.stats && (
+        <>
+          <DeviceLoad name="CPU" stats={worker.stats.cpu} />
+          {worker.stats.gpu && <DeviceLoad name="GPU" stats={worker.stats.gpu} />}
+        </>
+      )}
       {worker.error && (
         <Text size="sm" c="red">
           {worker.error}
         </Text>
       )}
     </div>
+  );
+}
+
+function DeviceLoad({ name, stats }: { name: string; stats: DeviceStats }) {
+  return (
+    <Text size="sm" c="dimmed">
+      {name}: {Math.round(stats.percent)}%
+      {stats.temperature !== null && ` · ${Math.round(stats.temperature)} °C`}
+      {` · Memory: ${formatBytes(stats.memory_used_bytes)} of ${formatBytes(stats.memory_total_bytes)}`}
+    </Text>
   );
 }
 

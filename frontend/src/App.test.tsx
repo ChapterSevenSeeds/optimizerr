@@ -16,7 +16,7 @@ beforeEach(() => {
 async function openApp(tab = "Dashboard") {
   const user = userEvent.setup();
   render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <QueryClientProvider client={createQueryClient()}>
         <App />
       </QueryClientProvider>
@@ -32,28 +32,53 @@ it("shows workers with their current file, and files by status", async () => {
   expect(worker).toHaveTextContent("Eraserhead.mkv");
   expect(worker).toHaveTextContent("20.0 GiB · Transcoding · 25% · 1h 30m left");
   expect(worker).toHaveTextContent("Encoder: h264_nvenc · Free disk: 100.0 GiB");
+  expect(worker).toHaveTextContent("CPU: 12% · Memory: 10.0 GiB of 32.0 GiB");
+  expect(worker).toHaveTextContent("GPU: 45% · 61 °C · Memory: 2.0 GiB of 16.0 GiB");
   expect(await screen.findByText("Alien.mkv")).toBeInTheDocument();
   expect(screen.getByTestId("column-finished")).toHaveTextContent("Casablanca.mkv/media/Movies");
   expect(screen.getByTestId("column-finished")).toHaveTextContent("9.0 GiB");
   expect(screen.getByTestId("column-finished")).toHaveTextContent(/Finished at: .*24.*2026.*30/);
+  expect(screen.getByTestId("column-finished")).toHaveTextContent("Took 2m");
   expect(screen.getByTestId("column-queued")).toHaveTextContent("Queued at: ");
+  expect(screen.getByTestId("column-queued")).not.toHaveTextContent("Took");
+  expect(screen.getByTestId("column-errored")).toHaveTextContent("Took 42s");
   expect(screen.getByTestId("column-errored")).toHaveTextContent("ffmpeg failed: broken");
   expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
 });
 
-it("filters queued files and marks one as finished", async () => {
+it("filters queued files and moves one in the queue", async () => {
   const user = await openApp();
   const queued = within(screen.getByTestId("column-queued"));
   await queued.findByText("Alien.mkv");
   await user.type(queued.getByLabelText("Filter queued files"), "braz");
   await waitFor(() => expect(queued.queryByText("Alien.mkv")).not.toBeInTheDocument());
 
-  await user.click(queued.getByRole("button", { name: "Mark as finished" }));
-  expect(backend.changes).toEqual([["POST", "/api/files/2/finish", null]]);
+  await user.click(queued.getByRole("button", { name: "Actions for Brazil.mkv" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move to top" }));
+  await waitFor(() =>
+    expect(backend.changes).toEqual([["POST", "/api/files/2/move", { to: "top" }]]),
+  );
+});
+
+it("offers all queue actions, and marks a file as finished", async () => {
+  const user = await openApp();
+  const queued = within(screen.getByTestId("column-queued"));
+  await queued.findByText("Alien.mkv");
+  await user.click(queued.getByRole("button", { name: "Actions for Alien.mkv" }));
+  const items = await screen.findAllByRole("menuitem");
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Move up one",
+    "Move down one",
+    "Move to top",
+    "Move to bottom",
+    "Mark as finished",
+  ]);
+  await user.click(items[4]);
+  await waitFor(() => expect(backend.changes).toEqual([["POST", "/api/files/1/finish", null]]));
 });
 
 it("splits long lists into pages", async () => {
-  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", size_bytes: 700 * 1024 ** 2, error: null, updated_at: UPDATED_AT });
+  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", size_bytes: 700 * 1024 ** 2, error: null, updated_at: UPDATED_AT, processing_seconds: null });
   const user = await openApp();
   const queued = within(screen.getByTestId("column-queued"));
   await user.click(await queued.findByRole("button", { name: "2" }));
@@ -67,20 +92,29 @@ it("splits long lists into pages", async () => {
   await waitFor(() => expect(queued.queryByRole("button", { name: "2" })).not.toBeInTheDocument());
 });
 
-it("retries an errored file and shows why a request was refused", async () => {
-  backend.responses["POST /api/files/4/retry"] = {
+it("requeues an errored file and shows why a request was refused", async () => {
+  backend.responses["POST /api/files/4/requeue"] = {
     status: 409,
-    body: { detail: "The file is no longer errored" },
+    body: { detail: "The file is no longer finished or errored" },
   };
   const user = await openApp();
-  await user.click(await screen.findByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("The file is no longer errored")).toBeInTheDocument();
+  const errored = within(screen.getByTestId("column-errored"));
+  await errored.findByText("Dune.mkv");
+  await user.click(errored.getByRole("button", { name: "Actions for Dune.mkv" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Requeue at the bottom" }));
+  expect(await screen.findByText("The file is no longer finished or errored")).toBeInTheDocument();
+  expect(backend.changes).toEqual([["POST", "/api/files/4/requeue", { to: "bottom" }]]);
 });
 
 it("queues a finished file again", async () => {
   const user = await openApp();
-  await user.click(await screen.findByRole("button", { name: "Redo" }));
-  expect(backend.changes).toEqual([["POST", "/api/files/3/redo", null]]);
+  const finished = within(screen.getByTestId("column-finished"));
+  await finished.findByText("Casablanca.mkv");
+  await user.click(finished.getByRole("button", { name: "Actions for Casablanca.mkv" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Requeue at the top" }));
+  await waitFor(() =>
+    expect(backend.changes).toEqual([["POST", "/api/files/3/requeue", { to: "top" }]]),
+  );
 });
 
 it("shows whether a worker is connected", async () => {
@@ -98,6 +132,12 @@ it("shows whether a worker is connected", async () => {
   expect(screen.getByTestId("worker-3")).toHaveTextContent("Disabled");
   expect(screen.getByTestId("worker-4")).toHaveTextContent("Pausing after this file");
   expect(screen.getByTestId("worker-5")).toHaveTextContent("Paused");
+});
+
+it("shows no load for workers without stats", async () => {
+  backend.workers[0].stats = null;
+  await openApp();
+  expect(await screen.findByTestId("worker-1")).not.toHaveTextContent("CPU");
 });
 
 it("explains what is missing in the setup", async () => {
@@ -126,7 +166,7 @@ it("shows what the server sends, and loads everything again when it is back", as
   act(() => backend.socket!.receive({ action: "workers", payload: [{ ...worker, job }] }));
   expect(await screen.findByText("Fargo.mkv")).toBeInTheDocument();
 
-  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", size_bytes: 700 * 1024 ** 2, error: null, updated_at: UPDATED_AT }];
+  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", size_bytes: 700 * 1024 ** 2, error: null, updated_at: UPDATED_AT, processing_seconds: null }];
   act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
   expect(await screen.findByText("Heat.mkv")).toBeInTheDocument();
 

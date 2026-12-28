@@ -27,11 +27,28 @@ class WorkerJob(BaseModel):
     error: str | None
 
 
+class DeviceStats(BaseModel):
+    """The load of a CPU or GPU, and of the memory it uses."""
+
+    percent: float
+    # In degrees Celsius, or None when it cannot be read.
+    temperature: float | None
+    memory_used_bytes: int
+    memory_total_bytes: int
+
+
+class WorkerStats(BaseModel):
+    cpu: DeviceStats
+    gpu: DeviceStats | None
+
+
 class WorkerState(BaseModel):
     protocol_version: int
     encoder: str
     free_disk_bytes: int
     job: WorkerJob | None
+    # None until the first measurement. Older workers do not send it.
+    stats: WorkerStats | None = None
 
 
 class WorkerStateMessage(BaseMessage):

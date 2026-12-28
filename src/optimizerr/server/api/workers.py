@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from optimizerr.db import Worker
+from optimizerr.protocol import WorkerStats
 from optimizerr.server.services import Services, ServicesDep
 
 router = APIRouter()
@@ -36,6 +37,7 @@ class WorkerInfo(BaseModel):
     error: str | None
     encoder: str | None
     free_disk_bytes: int | None
+    stats: WorkerStats | None
     job: WorkerJobInfo | None
 
 
@@ -53,6 +55,7 @@ def to_info(worker: Worker, services: Services) -> WorkerInfo:
         error=connection.error if connection else None,
         encoder=state.encoder if state else None,
         free_disk_bytes=state.free_disk_bytes if state else None,
+        stats=state.stats if state else None,
         job=WorkerJobInfo(
             path=str(flow.file.source),
             size_bytes=flow.file.size_bytes,

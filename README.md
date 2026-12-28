@@ -21,7 +21,7 @@ docker run -d --name optimizerr-worker -p 8081:8081 \
 
 Then open `http://<server>:8080`, add the worker (`http://<worker>:8081` and its API key) on the **Workers** tab, and add your libraries on the **Settings** tab. A new worker is disabled, so nothing starts until you enable it.
 
-A worker uses hardware encoding when it can. For that, the container needs access to the GPU: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` for NVIDIA, or `--device /dev/dri` for Intel and AMD. The UI shows which encoder each worker uses.
+A worker uses hardware encoding when it can. For that, the container needs access to the GPU: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` for NVIDIA, or `--device /dev/dri` for Intel and AMD. The UI shows which encoder each worker uses, and how busy it is. GPU stats are only available for NVIDIA, and the CPU temperature only for workers on Linux.
 
 The UI has no login, so only expose it to a network you trust.
 
@@ -63,7 +63,7 @@ Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/se
 
 Good to know:
 
-- A file is processed again when its size or modification time changes, or when you press **Redo**. Deleting an optimized file does not bring it back.
+- A file is processed again when its size or modification time changes, or when you requeue it. Deleting an optimized file does not bring it back.
 - Optimizerr does not look at what is already in the output directory. Use **Mark as finished** on the dashboard for files you optimized earlier. Do that before you enable your workers, so they don't start on those files first.
 - Two sources in one folder that only differ in their extension share one output, so the last one wins.
 - When a source is deleted, its optimized file is kept.
@@ -102,6 +102,6 @@ npm run generate-api                # after changing the server's API
 | `server/worker_connection.py` | Talks to one worker. |
 | `server/api/` | What the web UI uses. `live.py` pushes changes to it. |
 | `worker/` | The worker's API and ffmpeg. |
-| `protocol.py` | What the server and workers send each other. Increase `PROTOCOL_VERSION` when it changes. |
+| `protocol.py` | What the server and workers send each other. Increase `PROTOCOL_VERSION` when an older server or worker can no longer talk to the new one. |
 
 The server migrates its database when it starts. Existing databases have to keep working, so never change a migration that is already on `master`. For a schema change, update `db/models.py` and add the next file to `db/migrations/versions/`.
