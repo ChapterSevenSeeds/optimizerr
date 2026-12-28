@@ -2,17 +2,18 @@ import { vi } from "vitest";
 import type { LibraryInfo, MediaFileInfo, NotificationInfo, WorkerInfo } from "../api/client";
 
 const PAGE_SIZE = 2;
+export const UPDATED_AT = new Date(2026, 11, 24, 18, 30).getTime() / 1000;
 
 /** What the fake server knows. Tests change it to set up a situation. */
 export function createBackend() {
   return {
     files: {
       queued: [
-        { id: 1, path: "/media/Movies/Alien.mkv", size_bytes: 9 * 1024 ** 3, error: null },
-        { id: 2, path: "/media/Movies/Brazil.mkv", size_bytes: 9 * 1024 ** 3, error: null },
+        { id: 1, path: "/media/Movies/Alien.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT },
+        { id: 2, path: "/media/Movies/Brazil.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT },
       ],
-      finished: [{ id: 3, path: "/media/Movies/Casablanca.mkv", size_bytes: 9 * 1024 ** 3, error: null }],
-      errored: [{ id: 4, path: "/media/Movies/Dune.mkv", size_bytes: 9 * 1024 ** 3, error: "ffmpeg failed: broken" }],
+      finished: [{ id: 3, path: "/media/Movies/Casablanca.mkv", size_bytes: 9 * 1024 ** 3, error: null, updated_at: UPDATED_AT }],
+      errored: [{ id: 4, path: "/media/Movies/Dune.mkv", size_bytes: 9 * 1024 ** 3, error: "ffmpeg failed: broken", updated_at: UPDATED_AT }],
     } as Record<string, MediaFileInfo[]>,
     workers: [
       {

@@ -54,16 +54,16 @@ The `media_files` table has one row per video, and its `status` is the only reco
 
 Every file goes through one fixed flow, defined in [`flow.py`](src/optimizerr/server/flow.py). It starts when a worker is free to take the file, so until then every video is `queued`, 4K or not:
 
-1. Check that it is 4K. If not, it is finished right away.
+1. Check that it is 4K: at least 3200 pixels wide or 2000 high, because many 4K videos have their black bars cut off. If not, it is finished right away.
 2. Send a notification that it started.
-3. Upload it to a worker and transcode it. The worker transcodes during the upload, except for MP4 files with their index at the end and less common formats: those have to arrive completely first.
+3. Upload it to a worker and transcode it. The worker transcodes during the upload, except for MP4 files with their index at the end and less common formats: those have to arrive completely first. All audio tracks are kept, as stereo AAC. The default one is the best guess: English if there is any, no commentary, and no labeled dub. Subtitles are left out.
 4. Download the result.
 5. Place it at `<output_dir>/<library>/<folders>/<name> - 1080p.mp4`, replacing any existing file.
 6. Send a notification that it finished.
 
 Good to know:
 
-- A file is processed again when its size or modification time changes. Deleting an optimized file does not bring it back.
+- A file is processed again when its size or modification time changes, or when you press **Redo**. Deleting an optimized file does not bring it back.
 - Optimizerr does not look at what is already in the output directory. Use **Mark as finished** on the dashboard for files you optimized earlier. Do that before you enable your workers, so they don't start on those files first.
 - Two sources in one folder that only differ in their extension share one output, so the last one wins.
 - When a source is deleted, its optimized file is kept.

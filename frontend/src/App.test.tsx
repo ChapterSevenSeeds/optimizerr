@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "./api/client";
 import App from "./App";
-import { createBackend, installBackend, type Backend } from "./test/mockBackend";
+import { createBackend, installBackend, UPDATED_AT, type Backend } from "./test/mockBackend";
 
 let backend: Backend;
 beforeEach(() => {
@@ -35,6 +35,8 @@ it("shows workers with their current file, and files by status", async () => {
   expect(await screen.findByText("Alien.mkv")).toBeInTheDocument();
   expect(screen.getByTestId("column-finished")).toHaveTextContent("Casablanca.mkv/media/Movies");
   expect(screen.getByTestId("column-finished")).toHaveTextContent("9.0 GiB");
+  expect(screen.getByTestId("column-finished")).toHaveTextContent(/Finished at: .*24.*2026.*30/);
+  expect(screen.getByTestId("column-queued")).toHaveTextContent("Queued at: ");
   expect(screen.getByTestId("column-errored")).toHaveTextContent("ffmpeg failed: broken");
   expect(screen.queryByText("Setup needed")).not.toBeInTheDocument();
 });
@@ -51,7 +53,7 @@ it("filters queued files and marks one as finished", async () => {
 });
 
 it("splits long lists into pages", async () => {
-  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", size_bytes: 700 * 1024 ** 2, error: null });
+  backend.files.queued.push({ id: 6, path: "/media/Movies/Clue.mkv", size_bytes: 700 * 1024 ** 2, error: null, updated_at: UPDATED_AT });
   const user = await openApp();
   const queued = within(screen.getByTestId("column-queued"));
   await user.click(await queued.findByRole("button", { name: "2" }));
@@ -73,6 +75,12 @@ it("retries an errored file and shows why a request was refused", async () => {
   const user = await openApp();
   await user.click(await screen.findByRole("button", { name: "Retry" }));
   expect(await screen.findByText("The file is no longer errored")).toBeInTheDocument();
+});
+
+it("queues a finished file again", async () => {
+  const user = await openApp();
+  await user.click(await screen.findByRole("button", { name: "Redo" }));
+  expect(backend.changes).toEqual([["POST", "/api/files/3/redo", null]]);
 });
 
 it("shows whether a worker is connected", async () => {
@@ -118,7 +126,7 @@ it("shows what the server sends, and loads everything again when it is back", as
   act(() => backend.socket!.receive({ action: "workers", payload: [{ ...worker, job }] }));
   expect(await screen.findByText("Fargo.mkv")).toBeInTheDocument();
 
-  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", size_bytes: 700 * 1024 ** 2, error: null }];
+  backend.files.finished = [{ id: 5, path: "/media/Movies/Heat.mkv", size_bytes: 700 * 1024 ** 2, error: null, updated_at: UPDATED_AT }];
   act(() => backend.socket!.receive({ action: "files_changed", payload: null }));
   expect(await screen.findByText("Heat.mkv")).toBeInTheDocument();
 

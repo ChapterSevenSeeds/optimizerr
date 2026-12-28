@@ -52,6 +52,8 @@ export interface MediaFileInfo {
   size_bytes: number;
   /** Error */
   error: string | null;
+  /** Updated At */
+  updated_at: number;
 }
 
 /** MediaFileList */
@@ -234,6 +236,8 @@ export type ListFilesData = MediaFileList;
 export type FinishFileData = any;
 
 export type RetryFileData = any;
+
+export type RedoFileData = any;
 
 /** Response List Notifications */
 export type ListNotificationsData = NotificationInfo[];
@@ -631,6 +635,20 @@ export class OptimizerrApi<
     retryFile: (fileId: number, params: RequestParams = {}) =>
       this.request<RetryFileData, HTTPValidationError>({
         path: `/api/files/${fileId}/retry`,
+        method: "POST",
+        ...params,
+      }),
+
+    /**
+     * @description Queue a finished file again. Its result replaces the existing one.
+     *
+     * @name RedoFile
+     * @summary Redo File
+     * @request POST:/api/files/{file_id}/redo
+     */
+    redoFile: (fileId: number, params: RequestParams = {}) =>
+      this.request<RedoFileData, HTTPValidationError>({
+        path: `/api/files/${fileId}/redo`,
         method: "POST",
         ...params,
       }),

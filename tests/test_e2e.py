@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,14 @@ from optimizerr.media import probe
 from optimizerr.server import worker_connection, worker_pool
 from optimizerr.server.api import media_files
 from optimizerr.server.notifications import NotificationService
-from tests.harness import API_KEY, Stack, assert_optimized, wait_until
+from tests.harness import (
+    API_KEY,
+    Stack,
+    assert_optimized,
+    generate_video,
+    read_streams,
+    wait_until,
+)
 
 
 def test_optimizes_4k_and_leaves_the_rest_alone(
@@ -53,6 +61,29 @@ def test_optimizes_4k_and_leaves_the_rest_alone(
         "Small.mp4": [],
     }.items():
         assert [title for title, body in sent if name in body] == titles
+
+
+def test_keeps_all_audio_of_cropped_4k_and_can_be_redone(stack: Stack, tmp_path: Path) -> None:
+    one_track = generate_video(tmp_path / "one.mkv", width=3836, height=1600)
+    command = ["ffmpeg", "-v", "error", "-i", one_track, "-map", "0:v", "-map", "0:a", "-map", "0:a"]
+    command += ["-metadata:s:a:0", "language=rus", "-metadata:s:a:1", "language=eng"]
+    command += ["-c", "copy", "-disposition:a:0", "default", "-disposition:a:1", "0"]
+    subprocess.run([*command, stack.library / "Movie.mkv"], check=True)
+    output = stack.output / "Movies" / "Movie - 1080p.mp4"
+    started = time.time()
+    stack.add_library()
+    stack.add_worker()
+    file = stack.wait_for("finished", "Movie.mkv")
+    assert started < file["updated_at"] < time.time()
+
+    audio = [stream for stream in read_streams(output) if stream["codec_type"] == "audio"]
+    assert [track["tags"]["language"] for track in audio] == ["rus", "eng"]
+    assert [track["disposition"]["default"] for track in audio] == [0, 1]
+
+    output.unlink()
+    assert stack.api.post(f"/files/{file['id']}/redo").status_code == 204
+    wait_until(output.exists, "the output to be created again")
+    stack.wait_for("finished", "Movie.mkv")
 
 
 def test_transcodes_during_the_upload_when_the_file_allows_it(

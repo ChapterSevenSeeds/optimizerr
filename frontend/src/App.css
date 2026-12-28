@@ -1,5 +1,13 @@
+/* Mantine's own dimmed and placeholder texts are hard to read. */
 [data-mantine-color-scheme="light"] body {
   background: var(--mantine-color-gray-0);
+  --mantine-color-dimmed: var(--mantine-color-gray-7);
+  --mantine-color-placeholder: var(--mantine-color-gray-6);
+}
+
+[data-mantine-color-scheme="dark"] body {
+  --mantine-color-dimmed: var(--mantine-color-dark-1);
+  --mantine-color-placeholder: var(--mantine-color-dark-2);
 }
 
 .worker-grid {

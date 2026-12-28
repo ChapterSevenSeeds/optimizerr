@@ -20,6 +20,8 @@ class MediaFileInfo(BaseModel):
     path: str
     size_bytes: int
     error: str | None
+    # When it got its status, in seconds since 1970.
+    updated_at: float
 
 
 class MediaFileList(BaseModel):
@@ -51,7 +53,13 @@ async def list_files(
         total=total,
         pages=math.ceil(total / PAGE_SIZE),
         files=[
-            MediaFileInfo(id=f.id, path=str(f.source), size_bytes=f.size_bytes, error=f.error)
+            MediaFileInfo(
+                id=f.id,
+                path=str(f.source),
+                size_bytes=f.size_bytes,
+                error=f.error,
+                updated_at=f.updated_at,
+            )
             for f in files
         ],
     )
@@ -68,3 +76,10 @@ async def finish_file(file_id: int, services: ServicesDep) -> None:
 async def retry_file(file_id: int, services: ServicesDep) -> None:
     if not await services.media_files.change_status(file_id, "errored", "queued"):
         raise HTTPException(409, "The file is no longer errored")
+
+
+@router.post("/files/{file_id}/redo", status_code=204)
+async def redo_file(file_id: int, services: ServicesDep) -> None:
+    """Queue a finished file again. Its result replaces the existing one."""
+    if not await services.media_files.change_status(file_id, "finished", "queued"):
+        raise HTTPException(409, "The file is no longer finished")

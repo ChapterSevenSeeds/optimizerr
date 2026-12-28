@@ -78,7 +78,7 @@ export default function LibrariesCard() {
                 {formatBytes(library.size_bytes)}
               </Text>
             </div>
-            <Button size="xs" variant="light" color="red" onClick={() => confirmRemove(library)}>
+            <Button size="xs" color="red" onClick={() => confirmRemove(library)}>
               Remove
             </Button>
           </Group>

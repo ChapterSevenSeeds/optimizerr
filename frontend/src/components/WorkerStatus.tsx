@@ -9,7 +9,7 @@ export default function WorkerStatus({ worker }: { worker: WorkerInfo }) {
     <div>
       <Group gap="xs">
         <Text fw={600}>{worker.name}</Text>
-        <Badge variant="light" color={color}>
+        <Badge color={color}>
           {label}
         </Badge>
       </Group>

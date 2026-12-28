@@ -90,7 +90,8 @@ async def is_4k(flow: Flow) -> bool:
     flow.start_step("Checking resolution")
     media = await asyncio.to_thread(probe, flow.file.source)
     log.info(f"{flow.file.source} is {media.width}x{media.height}")
-    return media.width >= 3840 or media.height >= 2160
+    # Less than 3840x2160, because many 4K videos have their black bars cut off.
+    return media.width >= 3200 or media.height >= 2000
 
 
 async def notify_started(flow: Flow) -> None:

@@ -41,9 +41,13 @@ def generate_video(path: Path, *, width: int, height: int, hdr: bool = False, se
     return path
 
 
-def assert_optimized(path: Path) -> None:
+def read_streams(path: Path) -> list[dict[str, Any]]:
     command = ["ffprobe", "-v", "error", "-of", "json", "-show_streams", str(path)]
-    streams = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)["streams"]
+    return json.loads(subprocess.run(command, check=True, capture_output=True).stdout)["streams"]
+
+
+def assert_optimized(path: Path) -> None:
+    streams = read_streams(path)
     video = next(stream for stream in streams if stream["codec_type"] == "video")
     audio = next(stream for stream in streams if stream["codec_type"] == "audio")
     assert video["codec_name"] == "h264"

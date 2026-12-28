@@ -32,7 +32,6 @@ export default function WorkersPage() {
               {worker.enabled && (
                 <Button
                   size="xs"
-                  variant="light"
                   title={worker.paused ? undefined : "Finish the current file, then take no new ones"}
                   onClick={() => pause.mutate(worker)}
                 >
@@ -41,16 +40,15 @@ export default function WorkersPage() {
               )}
               <Button
                 size="xs"
-                variant="light"
                 title={worker.enabled ? "Stop now and put the current file back in the queue" : undefined}
                 onClick={() => toggle.mutate(worker)}
               >
                 {worker.enabled ? "Disable" : "Enable"}
               </Button>
-              <Button size="xs" variant="light" onClick={() => setEditing(worker)}>
+              <Button size="xs" onClick={() => setEditing(worker)}>
                 Edit
               </Button>
-              <Button size="xs" variant="light" color="red" onClick={() => remove.mutate(worker)}>
+              <Button size="xs" color="red" onClick={() => remove.mutate(worker)}>
                 Delete
               </Button>
             </Group>

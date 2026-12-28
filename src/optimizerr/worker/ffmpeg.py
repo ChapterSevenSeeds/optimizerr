@@ -66,15 +66,19 @@ def encoder_works(encoder: Encoder) -> bool:
         return False
 
 
-def build_command(source: Path | str, result: Path, encoder: Encoder, is_hdr: bool) -> list[str]:
-    video_filter = HDR_FILTER if is_hdr else SDR_FILTER
+def build_command(
+    source: Path | str, result: Path, encoder: Encoder, media: MediaInfo
+) -> list[str]:
+    video_filter = HDR_FILTER if media.is_hdr else SDR_FILTER
     return [
         "ffmpeg", "-v", "error", "-nostats", "-progress", "pipe:1", "-y",
         *encoder.device_options,
         "-i", str(source),
+        "-map", "0:V:0", "-map", "0:a?",  # The video without cover art, and all audio.
         "-vf", f"{video_filter}{encoder.upload_filter}",
         "-c:v", encoder.name, *encoder.options, "-b:v", "2M",
         "-c:a", "aac", "-ac", "2",
+        "-disposition:a", "-default", f"-disposition:a:{media.best_audio}", "+default",
         "-f", "mp4", str(result),
     ]  # fmt: skip
 
@@ -92,7 +96,7 @@ async def transcode(
     With a `stream`, ffmpeg gets the source from there, and waits whenever it is slower.
     """
     process = await asyncio.create_subprocess_exec(
-        *build_command("pipe:0" if stream else source, result, encoder, media.is_hdr),
+        *build_command("pipe:0" if stream else source, result, encoder, media),
         stdin=asyncio.subprocess.PIPE if stream else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

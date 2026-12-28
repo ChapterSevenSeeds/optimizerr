@@ -4,7 +4,7 @@ import { Alert, Badge, Button, Card, Group, Pagination, Progress, SimpleGrid, St
 import { api, type MediaFileInfo, type WorkerInfo } from "../api/client";
 import ErrorAlert from "../components/ErrorAlert";
 import WorkerStatus from "../components/WorkerStatus";
-import { fileName, folderName, formatBytes, formatDuration } from "../format";
+import { fileName, folderName, formatBytes, formatDuration, formatTime } from "../format";
 
 export default function DashboardPage() {
   const workers = useQuery({
@@ -26,7 +26,7 @@ export default function DashboardPage() {
           status="queued"
           action={{ label: "Mark as finished", run: api.finishFile }}
         />
-        <FileColumn title="Finished" status="finished" />
+        <FileColumn title="Finished" status="finished" action={{ label: "Redo", run: api.redoFile }} />
         <FileColumn title="Errored" status="errored" action={{ label: "Retry", run: api.retryFile }} />
       </SimpleGrid>
     </Stack>
@@ -123,7 +123,7 @@ function WorkerCard({ worker }: { worker: WorkerInfo }) {
 interface FileColumnProps {
   title: string;
   status: "queued" | "finished" | "errored";
-  action?: { label: string; run: (fileId: number) => Promise<unknown> };
+  action: { label: string; run: (fileId: number) => Promise<unknown> };
 }
 
 function FileColumn({ title, status, action }: FileColumnProps) {
@@ -134,7 +134,7 @@ function FileColumn({ title, status, action }: FileColumnProps) {
     queryFn: async () => (await api.listFiles({ status, search, page })).data,
     placeholderData: keepPreviousData,
   });
-  const runAction = useMutation({ mutationFn: async (fileId: number) => action?.run(fileId) });
+  const runAction = useMutation({ mutationFn: action.run });
 
   const { files: shown, total, pages } = files.data ?? { files: [], total: 0, pages: page };
   // Files that left the list can take its last page with them.
@@ -148,7 +148,7 @@ function FileColumn({ title, status, action }: FileColumnProps) {
         <Title order={3} size="h4">
           {title}
         </Title>
-        <Badge variant="light">{total.toLocaleString()}</Badge>
+        <Badge>{total.toLocaleString()}</Badge>
       </Group>
       <TextInput
         aria-label={`Filter ${title.toLowerCase()} files`}
@@ -163,17 +163,14 @@ function FileColumn({ title, status, action }: FileColumnProps) {
       <ErrorAlert error={files.error ?? runAction.error} />
       <Stack key={page} gap="xs" className="file-list">
         {shown.map((file) => (
-          <FileRow key={file.id} file={file}>
-            {action && (
-              <Button
-                size="xs"
-                variant="light"
-                onClick={() => runAction.mutate(file.id)}
-                loading={runAction.isPending && runAction.variables === file.id}
-              >
-                {action.label}
-              </Button>
-            )}
+          <FileRow key={file.id} file={file} timeLabel={`${title} at`}>
+            <Button
+              size="xs"
+              onClick={() => runAction.mutate(file.id)}
+              loading={runAction.isPending && runAction.variables === file.id}
+            >
+              {action.label}
+            </Button>
           </FileRow>
         ))}
       </Stack>
@@ -191,16 +188,25 @@ function FileColumn({ title, status, action }: FileColumnProps) {
   );
 }
 
-function FileRow({ file, children }: { file: MediaFileInfo; children: React.ReactNode }) {
+interface FileRowProps {
+  file: MediaFileInfo;
+  timeLabel: string;
+  children: React.ReactNode;
+}
+
+function FileRow({ file, timeLabel, children }: FileRowProps) {
   return (
     <Card withBorder padding="xs" style={{ flexShrink: 0 }}>
       <Group justify="space-between" wrap="nowrap">
         <div>
-          <Text fw={600} size="sm">
+          <Text fw={600} size="sm" title={file.path}>
             {fileName(file.path)}
           </Text>
           <Text size="xs" c="dimmed" className="path">
             {folderName(file.path)}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {timeLabel}: {formatTime(file.updated_at)}
           </Text>
         </div>
         <Stack gap={4} align="flex-end" style={{ flexShrink: 0 }}>

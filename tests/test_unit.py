@@ -16,6 +16,7 @@ from websockets.sync.client import connect
 
 from optimizerr.db import Base
 from optimizerr.db.database import _alembic_config, run_migrations, sync_database_url
+from optimizerr.media import find_best_audio
 from optimizerr.server.rate_limiter import TransferRateLimiter
 from optimizerr.server.scanner import find_videos
 from optimizerr.worker import ffmpeg
@@ -75,6 +76,30 @@ async def test_transfers_reach_a_high_limit() -> None:
     for _ in range(120):
         await limiter.acquire(256 * 1024)
     assert 0.45 < time.monotonic() - started < 0.65  # Exactly at the limit it is 0.51.
+
+
+@pytest.mark.parametrize(
+    ("tracks", "best"),
+    [
+        ([], 0),
+        ([("rus", "Dub, Blu-Ray", 6, 1), ("rus", "", 6, 0), ("eng", "", 8, 0), ("eng", "", 6, 0)], 2),
+        ([("rus", "DVO, BBC", 8, 1), ("chi", "", 8, 0), ("chi", "", 6, 0)], 1),
+        ([("rus", "Дубляж", 6, 1), (None, "Original", 6, 0)], 1),
+        ([("eng", "Commentary by the director", 2, 1), ("eng", "", 1, 0)], 1),
+        ([("eng", "English [Audio Description]", 6, 0), ("jpn", "", 2, 0)], 1),
+        ([("eng", "", 6, 0), ("eng", "", 2, 1)], 1),
+    ],
+)
+def test_best_audio(tracks: list[tuple[str | None, str, int, int]], best: int) -> None:
+    streams = [
+        {
+            "tags": {"title": title} | ({"language": language} if language else {}),
+            "channels": channels,
+            "disposition": {"default": default},
+        }
+        for language, title, channels, default in tracks
+    ]
+    assert find_best_audio(streams) == best
 
 
 def test_first_working_hardware_encoder_is_used(monkeypatch: pytest.MonkeyPatch) -> None:

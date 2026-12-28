@@ -66,6 +66,7 @@ class MediaFile(Base):
     mtime_ns: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When it was queued, finished or errored. This is also the order of the queue.
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
     library: Mapped[Library] = relationship(lazy="joined")

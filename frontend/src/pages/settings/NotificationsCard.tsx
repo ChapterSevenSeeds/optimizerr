@@ -73,13 +73,13 @@ export default function NotificationsCard() {
               </Text>
             </div>
             <Group gap="xs">
-              <Button size="xs" variant="light" onClick={() => toggle.mutate(target)}>
+              <Button size="xs" onClick={() => toggle.mutate(target)}>
                 {target.enabled ? "Disable" : "Enable"}
               </Button>
-              <Button size="xs" variant="light" onClick={() => test.mutate(target)}>
+              <Button size="xs" onClick={() => test.mutate(target)}>
                 Test
               </Button>
-              <Button size="xs" variant="light" color="red" onClick={() => remove.mutate(target)}>
+              <Button size="xs" color="red" onClick={() => remove.mutate(target)}>
                 Delete
               </Button>
             </Group>

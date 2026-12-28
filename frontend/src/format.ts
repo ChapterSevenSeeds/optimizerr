@@ -17,6 +17,10 @@ export function formatDuration(seconds: number): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+export function formatTime(secondsSince1970: number): string {
+  return new Date(secondsSince1970 * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function folderName(path: string): string {
   return path.slice(0, -fileName(path).length - 1);
 }
